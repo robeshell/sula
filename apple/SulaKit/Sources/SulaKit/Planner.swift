@@ -10,8 +10,14 @@ public struct PlanResult: Sendable {
 /// Turns a unit and its matched title into the list of disk changes. Pure: it reads the
 /// scan snapshot and asks `exists` only about the one path outside it (the new folder).
 public enum Planner {
-    /// True when names, NFO and poster are all in place, judged from names alone.
+    /// True when names, NFO and artwork are all in place, judged from names alone.
     public static func isOrganized(_ unit: MediaUnit) -> Bool {
+        isSettled(unit) && missingEpisodeArt(unit).isEmpty
+    }
+
+    /// True when names, NFO and the main poster are in place. A settled show is never
+    /// renamed; at most it gets the season posters and episode stills it lacks.
+    static func isSettled(_ unit: MediaUnit) -> Bool {
         let files = unit.node.files
         switch unit.kind {
         case .movie:
@@ -124,7 +130,8 @@ public enum Planner {
         _ unit: MediaUnit, _ details: TitleDetails, _ episodes: [EpisodeInfo], _ exists: (String) -> Bool
     ) -> PlanResult {
         let dir = unit.node.path
-        let name = unit.keepLayout ? unit.node.name : Naming.folderName(title: details.title, year: details.year)
+        let keep = unit.keepLayout || isSettled(unit)
+        let name = keep ? unit.node.name : Naming.folderName(title: details.title, year: details.year)
         let newDir = PathUtil.join(PathUtil.parent(dir), name)
         var result = PlanResult(targetPath: newDir)
 
@@ -134,8 +141,19 @@ public enum Planner {
             return result
         }
 
-        if !unit.keepLayout {
-            planEpisodes(unit, details, episodes, into: &result)
+        var artwork: [Operation] = []
+        if keep {
+            for gap in missingEpisodeArt(unit) {
+                let found = episodes.first { $0.season == gap.season && (gap.episode == nil || $0.episode == gap.episode) }
+                guard let url = gap.episode == nil ? found?.seasonPosterURL : found?.stillURL else { continue }
+                artwork.append(.download(url: url, path: "\(gap.path).\(imageExtension(url))"))
+            }
+        } else {
+            artwork = planEpisodes(unit, details, episodes, into: &result).map { operation in
+                // Downloads run after the show folder has its new name.
+                guard case .download(let url, let path) = operation else { return operation }
+                return .download(url: url, path: newDir + path.dropFirst(dir.count))
+            }
         }
         if renameDir {
             result.operations.append(.move(from: dir, to: newDir))
@@ -145,14 +163,19 @@ public enum Planner {
             result.operations.append(.writeText(path: PathUtil.join(newDir, "tvshow.nfo"), content: NFO.render(details)))
         }
         addArtwork(&result, details: details, files: unit.node.files, stem: nil, into: newDir)
+        result.operations += artwork
         return result
     }
 
+    /// Plans the episode moves and returns the season poster and episode still downloads
+    /// that are missing, addressed below the show folder's current path.
     private static func planEpisodes(
         _ unit: MediaUnit, _ details: TitleDetails, _ episodes: [EpisodeInfo], into result: inout PlanResult
-    ) {
+    ) -> [Operation] {
         let dir = unit.node.path
-        let titles = Dictionary(episodes.map { (EpisodeKey(season: $0.season, episode: $0.episode), $0.title) }) { a, _ in a }
+        let known = Dictionary(episodes.map { (EpisodeKey(season: $0.season, episode: $0.episode), $0) }) { a, _ in a }
+        let titles = known.mapValues(\.title)
+        var placed: [(episode: EpisodeKey, dir: String, stem: String)] = []
 
         var nodes: [String: DirNode] = [:]
         func index(_ node: DirNode) {
@@ -229,17 +252,23 @@ public enum Planner {
             let newStem = Naming.episodeStem(show: details.title, season: season, episode: episode, title: titles[episodeKey])
 
             let related = (nodes[video.dir]?.files ?? []).filter { file in
-                file.name == video.name || (file.name.hasPrefix(stem + ".") && !Classifier.isVideo(file.name))
+                file.name == video.name
+                    || ((file.name.hasPrefix(stem + ".") || file.name.hasPrefix(stem + "-thumb."))
+                        && !Classifier.isVideo(file.name))
             }
             for file in related {
                 let from = PathUtil.join(current(video.dir), file.name)
                 let to = PathUtil.join(targetDir, newStem + file.name.dropFirst(stem.count))
-                if PathUtil.same(from, to) { continue }
+                if PathUtil.same(from, to) {
+                    if file.name == video.name { placed.append((episodeKey, targetDir, newStem)) }
+                    continue
+                }
                 if key(from) != key(to), occupied.contains(key(to)) {
                     result.notes.append("「\(PathUtil.name(to))」已存在，「\(file.name)」保持原样")
                     continue
                 }
                 result.operations.append(.move(from: from, to: to))
+                if file.name == video.name { placed.append((episodeKey, targetDir, newStem)) }
                 occupied.remove(key(from))
                 occupied.insert(key(to))
                 if current(video.dir) != targetDir, video.dir != dir { emptied.insert(current(video.dir)) }
@@ -252,6 +281,74 @@ public enum Planner {
         if unnumbered > 0 {
             result.notes.append("\(unnumbered) 个视频没有识别出集数，保持原样")
         }
+
+        func hasImage(_ dir: String, _ names: [String]) -> Bool {
+            names.contains { name in imageExtensions.contains { occupied.contains(key(PathUtil.join(dir, "\(name).\($0)"))) } }
+        }
+        var artwork: [Operation] = []
+        for (season, seasonDir) in seasonDirs.sorted(by: { $0.key < $1.key }) {
+            guard let url = episodes.first(where: { $0.season == season && $0.seasonPosterURL != nil })?.seasonPosterURL
+            else { continue }
+            let names = seasonPosterNames(season)
+            if hasImage(dir, names) || hasImage(seasonDir, posterNames) { continue }
+            artwork.append(.download(url: url, path: PathUtil.join(dir, "\(names[0]).\(imageExtension(url))")))
+        }
+        for item in placed {
+            guard let url = known[item.episode]?.stillURL, !hasImage(item.dir, ["\(item.stem)-thumb"]) else { continue }
+            artwork.append(.download(url: url, path: PathUtil.join(item.dir, "\(item.stem)-thumb.\(imageExtension(url))")))
+        }
+        return artwork
+    }
+
+    /// A season poster (`episode` nil) or episode still that is not on disk; `path` has no extension.
+    struct ArtGap: Hashable {
+        var season: Int
+        var episode: Int?
+        var path: String
+    }
+
+    /// What a show lacks with its files where they are now. Season posters are only
+    /// expected for seasons in their own folder: a show folder's poster covers the rest.
+    static func missingEpisodeArt(_ unit: MediaUnit) -> [ArtGap] {
+        guard unit.kind == .show else { return [] }
+        let root = unit.node
+        var nodes: [String: DirNode] = [:]
+        func index(_ node: DirNode) {
+            nodes[node.path] = node
+            node.dirs.forEach(index)
+        }
+        index(root)
+
+        var posters: [ArtGap] = []
+        var stills: [ArtGap] = []
+        var seasons = Set<Int>()
+        var seen = Set<EpisodeKey>()
+        let ordered = unit.videos.sorted { ($0.season ?? 0, $0.episode ?? 0, $0.name) < ($1.season ?? 0, $1.episode ?? 0, $1.name) }
+        for video in ordered {
+            guard let season = video.season, let episode = video.episode,
+                seen.insert(EpisodeKey(season: season, episode: episode)).inserted
+            else { continue }
+            let files = nodes[video.dir]?.files ?? []
+            if video.dir != root.path, seasons.insert(season).inserted {
+                let names = seasonPosterNames(season)
+                if !hasImage(root.files, bases: names, stem: nil), !hasImage(files, bases: posterNames, stem: nil) {
+                    posters.append(ArtGap(season: season, episode: nil, path: PathUtil.join(root.path, names[0])))
+                }
+            }
+            let stem = PathUtil.splitExtension(video.name).stem
+            let hasStill = files.contains { file in
+                let (name, ext) = PathUtil.splitExtension(file.name)
+                return file.size > 0 && imageExtensions.contains(ext.lowercased()) && PathUtil.sameIgnoringCase(name, "\(stem)-thumb")
+            }
+            if !hasStill {
+                stills.append(ArtGap(season: season, episode: episode, path: PathUtil.join(video.dir, "\(stem)-thumb")))
+            }
+        }
+        return posters + stills
+    }
+
+    private static func seasonPosterNames(_ season: Int) -> [String] {
+        season == 0 ? ["season-specials-poster"] : [String(format: "season%02d-poster", season), "season\(season)-poster"]
     }
 
     private struct EpisodeKey: Hashable {

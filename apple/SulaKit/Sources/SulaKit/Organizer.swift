@@ -21,6 +21,9 @@ public struct Organizer: Sendable {
     /// Matches the unit and builds its plan.
     /// - Parameter choice: a candidate the user picked; skips matching and counts as confirmed.
     public func resolve(_ unit: MediaUnit, choice: Candidate? = nil, candidates: [Candidate] = []) async -> UnitPlan {
+        // A show that is already in order only lacks optional artwork: when the lookup
+        // finds nothing or fails, it stays done instead of asking for attention.
+        let settled = unit.kind == .show && Planner.isSettled(unit)
         do {
             var match = MatchResult(best: choice, candidates: candidates, confident: true)
             if choice == nil {
@@ -30,13 +33,13 @@ public struct Organizer: Sendable {
                 match = try await Matcher.match(unit.query, kind: unit.kind, provider: provider)
             }
             guard let best = match.best else {
-                return UnitPlan(unit: unit, status: .unmatched)
+                return UnitPlan(unit: unit, status: settled ? .done : .unmatched)
             }
 
             let details = try await provider.details(id: best.id, kind: unit.kind)
             var notes: [String] = []
             var episodes: [EpisodeInfo] = []
-            if unit.kind == .show, !unit.keepLayout {
+            if unit.kind == .show {
                 let seasons = Set(unit.videos.compactMap { $0.episode == nil ? nil : $0.season }).sorted()
                 await withTaskGroup(of: (Int, [EpisodeInfo]?).self) { group in
                     for season in seasons {
@@ -45,7 +48,7 @@ public struct Organizer: Sendable {
                     for await (season, found) in group {
                         if let found {
                             episodes += found
-                        } else {
+                        } else if !settled && !unit.keepLayout {
                             notes.append("第 \(season) 季的分集标题没有取到，文件名里不带标题")
                         }
                     }
@@ -65,6 +68,7 @@ public struct Organizer: Sendable {
                 unit: unit, status: status, match: best, candidates: match.candidates,
                 operations: result.operations, notes: (notes + result.notes).sorted(), targetPath: result.targetPath)
         } catch {
+            if settled { return UnitPlan(unit: unit, status: .done, notes: ["没有取到季海报和分集剧照"]) }
             return UnitPlan(unit: unit, status: .failed(error.localizedDescription), candidates: candidates)
         }
     }

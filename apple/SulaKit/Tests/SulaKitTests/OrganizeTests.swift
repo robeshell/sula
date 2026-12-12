@@ -170,6 +170,69 @@ func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode
         #expect(plan.notes == ["1 个视频没有识别出集数，保持原样"])
     }
 
+    @Test func seasonPostersAndEpisodeStillsFillGaps() {
+        let unit = Classifier.units(in: node("/lib", dirs: [
+            node("/lib/Some.Show", files: ["season02-poster.jpg"], dirs: [
+                node("/lib/Some.Show/S01", files: ["Some.Show.S01E01.mkv", "Some.Show.S01E01-thumb.jpg", "Some.Show.S01E02.mkv"]),
+                node("/lib/Some.Show/Season 02", files: ["Some.Show.S02E01.mkv"]),
+            ])
+        ]))[0]
+        let poster = URL(string: "https://image.example/s.jpg")!
+        let still = URL(string: "https://image.example/e.png")!
+        let episodes = [
+            EpisodeInfo(season: 1, episode: 1, title: "开端", stillURL: still, seasonPosterURL: poster),
+            EpisodeInfo(season: 1, episode: 2, title: "回声", stillURL: still, seasonPosterURL: poster),
+            EpisodeInfo(season: 2, episode: 1, title: "归来", seasonPosterURL: poster),
+        ]
+        let plan = Planner.plan(unit, details: show, episodes: episodes) { _ in false }
+        let downloads = plan.operations.filter { if case .download = $0 { true } else { false } }
+        #expect(downloads == [
+            .download(url: poster, path: "/lib/某剧 (2020)/season01-poster.jpg"),
+            .download(url: still, path: "/lib/某剧 (2020)/Season 01/某剧 - S01E02 - 回声-thumb.png"),
+        ])
+        #expect(plan.operations.contains(.move(
+            from: "/lib/Some.Show/Season 01/Some.Show.S01E01-thumb.jpg",
+            to: "/lib/Some.Show/Season 01/某剧 - S01E01 - 开端-thumb.jpg")))
+        #expect(plan.operations.last == downloads.last)
+    }
+
+    @Test func settledShowsOnlyGetMissingArtwork() {
+        let poster = URL(string: "https://image.example/s.jpg")!
+        let still = URL(string: "https://image.example/e.jpg")!
+        let episodes = [
+            EpisodeInfo(season: 1, episode: 1, title: "换了标题", stillURL: still, seasonPosterURL: poster),
+            EpisodeInfo(season: 1, episode: 2, title: "回声", stillURL: still, seasonPosterURL: poster),
+        ]
+        // Already organized under a name TMDB no longer uses: nothing is renamed.
+        let settled = Classifier.units(in: node("/lib", dirs: [
+            node("/lib/旧名 (2020)", files: ["tvshow.nfo", "poster.jpg"], dirs: [
+                node("/lib/旧名 (2020)/Season 01", files: [
+                    "旧名 - S01E01 - 开端.mkv", "旧名 - S01E01 - 开端-thumb.jpg", "旧名 - S01E02 - 回声.mkv",
+                ])
+            ])
+        ]))[0]
+        #expect(!Planner.isOrganized(settled))
+        #expect(Planner.plan(settled, details: show, episodes: episodes) { _ in false }.operations == [
+            .download(url: poster, path: "/lib/旧名 (2020)/season01-poster.jpg"),
+            .download(url: still, path: "/lib/旧名 (2020)/Season 01/旧名 - S01E02 - 回声-thumb.jpg"),
+        ])
+        // TMDB has nothing to add: the plan is empty, so the unit counts as done.
+        #expect(Planner.plan(settled, details: show, episodes: []) { _ in false }.operations.isEmpty)
+
+        let complete = Classifier.units(in: node("/lib", dirs: [
+            node("/lib/某剧 (2020)", files: ["tvshow.nfo", "poster.jpg", "season01-poster.jpg"], dirs: [
+                node("/lib/某剧 (2020)/Season 01", files: ["某剧 - S01E01 - 开端.mkv", "某剧 - S01E01 - 开端-thumb.jpg"])
+            ])
+        ]))[0]
+        #expect(Planner.isOrganized(complete))
+
+        // A kept season folder: stills next to the files as they are named, no season poster.
+        let kept = Classifier.units(in: node("/lib/IT狂人 第 1 季", files: ["IT狂人.S01E01.mkv", "tvshow.nfo", "poster.jpg"]))[0]
+        #expect(Planner.plan(kept, details: show, episodes: episodes) { _ in false }.operations == [
+            .download(url: still, path: "/lib/IT狂人 第 1 季/IT狂人.S01E01-thumb.jpg")
+        ])
+    }
+
     @Test func keptSeasonFolderOnlyGetsMetadata() {
         let unit = Classifier.units(in: node("/lib/IT狂人 第 1 季", files: ["IT狂人.S01E01.mkv", "IT狂人.S01E02.mkv"]))[0]
         let plan = Planner.plan(unit, details: show) { _ in false }
@@ -212,6 +275,7 @@ func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode
             let initial = Organizer.initialPlan(unit)
             plans.append(initial.status == .done ? initial : await organizer.resolve(unit))
         }
+        // 暗黑 is in order and unknown to the fake: it stays done rather than unmatched.
         let statuses = Dictionary(uniqueKeysWithValues: plans.map { ($0.unit.node.name + ($0.unit.looseFile?.name ?? ""), $0.status) })
         #expect(statuses == [
             "libArrival.2016.mkv": .ready, "Oppenheimer.2023.1080p.BluRay.x264-GRP": .ready,
@@ -258,8 +322,8 @@ func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode
         // A second scan finds everything in place.
         let again = Classifier.units(in: try Scanner.scan(box.url("lib")))
         #expect(again.count == 4)
-        // The fake has no artwork for these two, so they still lack a poster.
-        #expect(Set(again.filter { !Planner.isOrganized($0) }.map(\.node.name)) == ["降临 (2016)", "某剧 (2020)"])
+        // The fake has no artwork: two still lack a poster, and 暗黑 lacks its episode still.
+        #expect(Set(again.filter { !Planner.isOrganized($0) }.map(\.node.name)) == ["降临 (2016)", "某剧 (2020)", "暗黑 (2017)"])
 
         let store = JournalStore(directory: box.url("journal"))
         let journal = try #require(store.latest())

@@ -69,14 +69,26 @@ public struct Candidate: Identifiable, Sendable, Hashable {
     public var originalTitle: String
     public var year: Int?
     public var overview: String
+    /// TMDB image path of the poster, when the title has one.
+    public var posterPath: String?
 
-    public init(id: Int, kind: MediaKind, title: String, originalTitle: String = "", year: Int? = nil, overview: String = "") {
+    public init(
+        id: Int, kind: MediaKind, title: String, originalTitle: String = "", year: Int? = nil, overview: String = "",
+        posterPath: String? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.title = title
         self.originalTitle = originalTitle
         self.year = year
         self.overview = overview
+        self.posterPath = posterPath
+    }
+
+    /// The poster scaled to one of TMDB's widths (92, 154, 185, 342, 500, 780).
+    public func posterURL(width: Int) -> URL? {
+        guard let posterPath, !posterPath.isEmpty else { return nil }
+        return URL(string: "https://image.tmdb.org/t/p/w\(width)\(posterPath)")
     }
 }
 
@@ -125,11 +137,17 @@ public struct EpisodeInfo: Sendable, Hashable {
     public var season: Int
     public var episode: Int
     public var title: String
+    /// A frame from the episode, saved next to it as `<episode>-thumb.jpg`.
+    public var stillURL: URL?
+    /// The poster of the season this episode belongs to; the same on every episode of it.
+    public var seasonPosterURL: URL?
 
-    public init(season: Int, episode: Int, title: String) {
+    public init(season: Int, episode: Int, title: String, stillURL: URL? = nil, seasonPosterURL: URL? = nil) {
         self.season = season
         self.episode = episode
         self.title = title
+        self.stillURL = stillURL
+        self.seasonPosterURL = seasonPosterURL
     }
 }
 
@@ -138,6 +156,8 @@ public struct EpisodeInfo: Sendable, Hashable {
 public enum Operation: Sendable, Hashable {
     case createDirectory(String)
     case move(from: String, to: String)
+    /// Copies a file or folder; never replaces anything already at `to`.
+    case copy(from: String, to: String)
     case writeText(path: String, content: String)
     case download(url: URL, path: String)
     /// Removes a folder left empty by the moves; skipped when anything is still inside.

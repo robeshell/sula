@@ -18,6 +18,13 @@ final class AppModel {
         case executing
     }
 
+    enum Mode: String, CaseIterable {
+        case organize
+        case batch
+    }
+
+    var mode = Mode.organize
+    let batch = BatchModel()
     private(set) var phase: Phase = .idle
     private(set) var root: URL?
     private(set) var plans: [UnitPlan] = []
@@ -41,11 +48,33 @@ final class AppModel {
         let key = Keychain.read(Self.keyAccount)
         tmdbKey = key
         hasKey = key != nil
+        #if DEBUG
+        if DemoProvider.isEnabled { hasKey = true }
+        #endif
         lastJournal = store.latest().flatMap { $0.undone ? nil : $0 }
+        batch.onRun = { [weak self] journal in self?.lastJournal = journal }
+        #if DEBUG
+        // `-batch <folder>` opens straight into batch rename with that folder's files.
+        if let path = UserDefaults.standard.string(forKey: "batch") {
+            mode = .batch
+            batch.add([URL(fileURLWithPath: path)])
+            // `-batchMethods replace,number` starts with those methods added.
+            for name in (UserDefaults.standard.string(forKey: "batchMethods") ?? "").split(separator: ",") {
+                if let kind = RenameMethod.Kind(rawValue: String(name)) { batch.addMethod(kind) }
+            }
+        }
+        #endif
     }
 
     private var organizer: Organizer? {
-        tmdbKey.map { Organizer(provider: TMDBClient(key: $0)) }
+        #if DEBUG
+        if DemoProvider.isEnabled { return Organizer(provider: DemoProvider()) }
+        #endif
+        return tmdbKey.map { Organizer(provider: TMDBClient(key: $0)) }
+    }
+
+    var selectedPlan: UnitPlan? {
+        plans.first { $0.id == selection }
     }
 
     var executableCount: Int {
@@ -212,12 +241,16 @@ final class AppModel {
             if !result.problems.isEmpty {
                 notice = Notice(title: "有些改动没有撤回", message: result.problems.joined(separator: "\n"))
             }
-            if FileManager.default.fileExists(atPath: journal.root) {
-                open(URL(fileURLWithPath: journal.root))
-            } else {
-                close()
+            batch.reverted(journal)
+            // Re-read the organize list only when it is showing something.
+            if root != nil {
+                if FileManager.default.fileExists(atPath: journal.root) {
+                    open(URL(fileURLWithPath: journal.root))
+                } else {
+                    close()
+                }
+                summary = "已撤销上一次整理"
             }
-            summary = "已撤销上一次整理"
         }
     }
 

@@ -28,6 +28,17 @@ public struct Executor: Sendable {
         public var succeeded: Bool { error == nil }
     }
 
+    /// A group of operations that succeeds or fails together, reported under one id.
+    public struct Step: Sendable {
+        public var id: UUID
+        public var operations: [Operation]
+
+        public init(id: UUID, operations: [Operation]) {
+            self.id = id
+            self.operations = operations
+        }
+    }
+
     public struct UndoResult: Sendable {
         public var journal: Journal
         public var problems: [String]
@@ -52,10 +63,16 @@ public struct Executor: Sendable {
     public func run(
         _ plans: [UnitPlan], root: String, progress: @Sendable (UnitResult) async -> Void = { _ in }
     ) async -> (journal: Journal, results: [UnitResult]) {
+        await run(steps: plans.map { Step(id: $0.id, operations: $0.operations) }, root: root, progress: progress)
+    }
+
+    public func run(
+        steps: [Step], root: String, progress: @Sendable (UnitResult) async -> Void = { _ in }
+    ) async -> (journal: Journal, results: [UnitResult]) {
         var journal = Journal(root: root)
         var results: [UnitResult] = []
 
-        for plan in plans {
+        for plan in steps {
             var result = UnitResult(id: plan.id)
             for operation in plan.operations {
                 do {
@@ -90,6 +107,17 @@ public struct Executor: Sendable {
         case .move(let from, let to):
             try FileOps.rename(from, to)
             journal.entries.append(JournalEntry(kind: .moved, from: from, path: to))
+
+        case .copy(let from, let to):
+            guard files.fileExists(atPath: from) else { throw FileOpError.sourceMissing(from) }
+            if files.fileExists(atPath: to) { throw FileOpError.targetExists(to) }
+            do {
+                try files.copyItem(atPath: from, toPath: to)
+            } catch {
+                throw FileOpError.system("「\(PathUtil.name(from))」复制失败：\(error.localizedDescription)")
+            }
+            // Recorded as a new file, so undo moves the copy to the Trash and leaves the original.
+            journal.entries.append(JournalEntry(kind: .createdFile, path: to))
 
         case .writeText(let path, let content):
             if files.fileExists(atPath: path) {

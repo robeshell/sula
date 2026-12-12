@@ -1,0 +1,305 @@
+import Foundation
+import Testing
+
+@testable import SulaKit
+
+struct FakeProvider: MetadataProvider {
+    var titles: [String: TitleDetails] = [:]
+    var episodes: [EpisodeInfo] = []
+
+    func search(_ query: String, year: Int?, kind: MediaKind) async throws -> [Candidate] {
+        guard let details = titles[query], details.kind == kind else { return [] }
+        if let year, let actual = details.year, abs(year - actual) > 1 { return [] }
+        return [Candidate(id: details.tmdbID, kind: kind, title: details.title, originalTitle: details.originalTitle, year: details.year)]
+    }
+
+    func details(id: Int, kind: MediaKind) async throws -> TitleDetails {
+        titles.values.first { $0.tmdbID == id }!
+    }
+
+    func episodes(showID: Int, season: Int) async throws -> [EpisodeInfo] {
+        episodes.filter { $0.season == season }
+    }
+}
+
+/// A scratch folder on disk, removed when the test ends.
+final class Sandbox {
+    let root: URL
+
+    init() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("sula-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    func url(_ path: String) -> URL { root.appendingPathComponent(path) }
+
+    func add(_ path: String, _ content: String = "x") throws {
+        let file = url(path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: file)
+    }
+
+    /// Every file and folder below `folder`, as sorted relative paths.
+    func listing(_ folder: String) -> [String] {
+        let base = url(folder).path
+        let found = FileManager.default.enumerator(atPath: base)?.compactMap { $0 as? String } ?? []
+        return found.sorted()
+    }
+}
+
+func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode {
+    // Sorted by name, the way the scanner returns them.
+    DirNode(path: path, files: files.sorted().map { FileEntry(name: $0, size: 1) }, dirs: dirs.sorted { $0.path < $1.path })
+}
+
+@Suite struct ClassifierTests {
+    @Test func separatesShowsMovieFoldersAndLooseFiles() {
+        let root = node("/lib", files: ["Arrival.2016.mkv", "notes.txt"], dirs: [
+            node("/lib/Oppenheimer.2023.1080p", files: ["Oppenheimer.2023.1080p.mkv", "sample.txt"]),
+            node("/lib/Some.Show.S01", files: ["Some.Show.S01E01.mkv", "Some.Show.S01E02.mkv"]),
+            node("/lib/Other Show", dirs: [
+                node("/lib/Other Show/Season 2", files: ["Other Show 01.mkv", "Other Show 02.mkv"]),
+                node("/lib/Other Show/Extras", files: ["making-of.mkv"]),
+            ]),
+            node("/lib/docs", files: ["readme.md"]),
+        ])
+        let units = Classifier.units(in: root)
+        #expect(units.map(\.path) == [
+            "/lib/Arrival.2016.mkv", "/lib/Oppenheimer.2023.1080p", "/lib/Other Show", "/lib/Some.Show.S01",
+        ])
+        #expect(units.map(\.kind) == [.movie, .movie, .show, .show])
+        #expect(units[0].looseFile != nil)
+        #expect(units[1].query == ParsedName(title: "Oppenheimer", year: 2023))
+
+        let other = units[2]
+        #expect(other.videos.map(\.season) == [2, 2])
+        #expect(other.videos.map(\.episode) == [1, 2])
+        #expect(units[3].query.title == "Some Show")
+    }
+
+    @Test func pickedFolderIsAUnitOnlyWhenItHoldsOneTitle() {
+        let single = node("/x/Movie.2020", files: ["Movie.2020.mkv"])
+        #expect(Classifier.units(in: single).first?.isScanRoot == true)
+        #expect(Classifier.units(in: single).first?.looseFile == nil)
+
+        // Downloads with one video in it: the video is organized, the folder is left alone.
+        let shared = Classifier.units(in: single, rootIsContainer: true)
+        #expect(shared.count == 1)
+        #expect(shared[0].looseFile?.name == "Movie.2020.mkv")
+        #expect(shared[0].isScanRoot == false)
+    }
+
+    @Test func sequelsWithYearsAreMoviesNotEpisodes() {
+        let root = node("/lib", files: ["Toy Story 1 (1995).mkv", "Toy Story 2 (1999).mkv", "Toy Story 3 (2010).mkv"])
+        #expect(Classifier.units(in: root).map(\.kind) == [.movie, .movie, .movie])
+    }
+
+    @Test func chineseSeasonFolderKeepsItsLayout() {
+        let unit = Classifier.units(in: node("/lib/IT狂人 第 1 季", files: ["IT狂人.S01E01.mkv", "IT狂人.S01E02.mkv"]))[0]
+        #expect(unit.keepLayout)
+        #expect(unit.query.title == "IT狂人")
+    }
+}
+
+@Suite struct PlannerTests {
+    let movie = TitleDetails(
+        tmdbID: 872585, kind: .movie, title: "奥本海默", originalTitle: "Oppenheimer", year: 2023,
+        posterURL: URL(string: "https://image.example/p.jpg"), backdropURL: URL(string: "https://image.example/b.jpg"))
+    let show = TitleDetails(tmdbID: 7, kind: .show, title: "某剧", originalTitle: "Some Show", year: 2020)
+
+    @Test func movieFolderIsRenamedAndFilledIn() {
+        let unit = Classifier.units(in: node("/lib", dirs: [
+            node("/lib/Oppenheimer.2023", files: [
+                "Oppenheimer.2023.mkv", "Oppenheimer.2023.chs.srt", "Oppenheimer.2023-poster.jpg", "other.txt",
+            ])
+        ]))[0]
+        let plan = Planner.plan(unit, details: movie) { _ in false }
+        #expect(plan.conflict == nil)
+        #expect(plan.targetPath == "/lib/奥本海默 (2023)/奥本海默 (2023).mkv")
+        #expect(plan.operations == [
+            .move(from: "/lib/Oppenheimer.2023/Oppenheimer.2023-poster.jpg", to: "/lib/Oppenheimer.2023/奥本海默 (2023)-poster.jpg"),
+            .move(from: "/lib/Oppenheimer.2023/Oppenheimer.2023.chs.srt", to: "/lib/Oppenheimer.2023/奥本海默 (2023).chs.srt"),
+            .move(from: "/lib/Oppenheimer.2023/Oppenheimer.2023.mkv", to: "/lib/Oppenheimer.2023/奥本海默 (2023).mkv"),
+            .move(from: "/lib/Oppenheimer.2023", to: "/lib/奥本海默 (2023)"),
+            .writeText(path: "/lib/奥本海默 (2023)/奥本海默 (2023).nfo", content: NFO.render(movie)),
+            // The existing poster is kept; only the missing backdrop is fetched.
+            .download(url: movie.backdropURL!, path: "/lib/奥本海默 (2023)/fanart.jpg"),
+        ])
+    }
+
+    @Test func existingTargetFolderIsAConflict() {
+        let unit = Classifier.units(in: node("/lib", dirs: [node("/lib/Oppenheimer.2023", files: ["a.mkv"])]))[0]
+        let plan = Planner.plan(unit, details: movie) { $0 == "/lib/奥本海默 (2023)" }
+        #expect(plan.conflict != nil)
+        #expect(plan.operations.isEmpty)
+    }
+
+    @Test func organizedUnitsNeedNothing() {
+        let done = Classifier.units(in: node("/lib/奥本海默 (2023)", files: ["奥本海默 (2023).mkv", "奥本海默 (2023).nfo", "poster.jpg"]))[0]
+        #expect(Planner.isOrganized(done))
+        let missingPoster = Classifier.units(in: node("/lib/奥本海默 (2023)", files: ["奥本海默 (2023).mkv", "奥本海默 (2023).nfo"]))[0]
+        #expect(!Planner.isOrganized(missingPoster))
+        // Named correctly already: only the poster and backdrop are added.
+        let plan = Planner.plan(missingPoster, details: movie) { _ in true }
+        #expect(plan.conflict == nil)
+        #expect(plan.operations.count == 2)
+    }
+
+    @Test func episodesMoveIntoSeasonFolders() {
+        let unit = Classifier.units(in: node("/lib", dirs: [
+            node("/lib/Some.Show", dirs: [
+                node("/lib/Some.Show/S01", files: ["Some.Show.S01E01.mkv", "Some.Show.S01E01.ass", "Some.Show.S01E02.mkv"]),
+                node("/lib/Some.Show/Season 02", files: ["Some.Show.S02E01.mkv", "bonus.mkv"]),
+            ])
+        ]))[0]
+        let episodes = [EpisodeInfo(season: 1, episode: 1, title: "开端"), EpisodeInfo(season: 1, episode: 2, title: "第 2 集")]
+        let plan = Planner.plan(unit, details: show, episodes: episodes) { _ in false }
+        #expect(plan.operations == [
+            .move(from: "/lib/Some.Show/S01", to: "/lib/Some.Show/Season 01"),
+            .move(from: "/lib/Some.Show/Season 01/Some.Show.S01E01.ass", to: "/lib/Some.Show/Season 01/某剧 - S01E01 - 开端.ass"),
+            .move(from: "/lib/Some.Show/Season 01/Some.Show.S01E01.mkv", to: "/lib/Some.Show/Season 01/某剧 - S01E01 - 开端.mkv"),
+            .move(from: "/lib/Some.Show/Season 01/Some.Show.S01E02.mkv", to: "/lib/Some.Show/Season 01/某剧 - S01E02.mkv"),
+            .move(from: "/lib/Some.Show/Season 02/Some.Show.S02E01.mkv", to: "/lib/Some.Show/Season 02/某剧 - S02E01.mkv"),
+            .move(from: "/lib/Some.Show", to: "/lib/某剧 (2020)"),
+            .writeText(path: "/lib/某剧 (2020)/tvshow.nfo", content: NFO.render(show)),
+        ])
+        #expect(plan.notes == ["1 个视频没有识别出集数，保持原样"])
+    }
+
+    @Test func keptSeasonFolderOnlyGetsMetadata() {
+        let unit = Classifier.units(in: node("/lib/IT狂人 第 1 季", files: ["IT狂人.S01E01.mkv", "IT狂人.S01E02.mkv"]))[0]
+        let plan = Planner.plan(unit, details: show) { _ in false }
+        #expect(plan.operations == [.writeText(path: "/lib/IT狂人 第 1 季/tvshow.nfo", content: NFO.render(show))])
+    }
+}
+
+@Suite struct ExecutorTests {
+    let provider = FakeProvider(
+        titles: [
+            "Oppenheimer": TitleDetails(
+                tmdbID: 1, kind: .movie, title: "奥本海默", originalTitle: "Oppenheimer", year: 2023,
+                posterURL: URL(string: "https://image.example/p1.jpg"), backdropURL: URL(string: "https://image.example/b1.jpg")),
+            "Arrival": TitleDetails(tmdbID: 2, kind: .movie, title: "降临", originalTitle: "Arrival", year: 2016),
+            "Some Show": TitleDetails(tmdbID: 3, kind: .show, title: "某剧", originalTitle: "Some Show", year: 2020),
+        ],
+        episodes: [EpisodeInfo(season: 1, episode: 1, title: "开端")])
+
+    @Test func organizesARealFolderAndUndoesIt() async throws {
+        let box = try Sandbox()
+        try box.add("lib/Oppenheimer.2023.1080p.BluRay.x264-GRP/Oppenheimer.2023.1080p.BluRay.x264-GRP.mkv")
+        try box.add("lib/Oppenheimer.2023.1080p.BluRay.x264-GRP/Oppenheimer.2023.1080p.BluRay.x264-GRP.chs.srt")
+        try box.add("lib/Oppenheimer.2023.1080p.BluRay.x264-GRP/readme.txt")
+        try box.add("lib/Arrival.2016.mkv")
+        try box.add("lib/Arrival.2016.zh.srt")
+        try box.add("lib/Some.Show.S01/Some.Show.S01E01.1080p.mkv")
+        try box.add("lib/Some.Show.S01/Some.Show.S01E02.1080p.mkv")
+        try box.add("lib/Some.Show.S01/Some.Show.S01E02.1080p.ass")
+        try box.add("lib/暗黑 (2017)/Season 01/暗黑 - S01E01 - 秘密.mkv")
+        try box.add("lib/暗黑 (2017)/tvshow.nfo")
+        try box.add("lib/暗黑 (2017)/poster.jpg")
+        let before = box.listing("lib")
+
+        let units = Classifier.units(in: try Scanner.scan(box.url("lib")))
+        #expect(units.count == 4)
+
+        let organizer = Organizer(provider: provider)
+        var plans: [UnitPlan] = []
+        for unit in units {
+            let initial = Organizer.initialPlan(unit)
+            plans.append(initial.status == .done ? initial : await organizer.resolve(unit))
+        }
+        let statuses = Dictionary(uniqueKeysWithValues: plans.map { ($0.unit.node.name + ($0.unit.looseFile?.name ?? ""), $0.status) })
+        #expect(statuses == [
+            "libArrival.2016.mkv": .ready, "Oppenheimer.2023.1080p.BluRay.x264-GRP": .ready,
+            "Some.Show.S01": .ready, "暗黑 (2017)": .done,
+        ])
+
+        let trashed = box.url("trash")
+        try FileManager.default.createDirectory(at: trashed, withIntermediateDirectories: true)
+        let executor = Executor(
+            store: JournalStore(directory: box.url("journal")),
+            fetch: { _ in Data("image".utf8) },
+            trash: { try FileManager.default.moveItem(at: $0, to: trashed.appendingPathComponent(UUID().uuidString)) })
+
+        let run = await executor.run(plans.filter(\.isExecutable), root: box.url("lib").path)
+        #expect(run.results.filter { !$0.succeeded }.isEmpty)
+        #expect(run.results.flatMap(\.warnings).isEmpty)
+        #expect(box.listing("lib") == [
+            "某剧 (2020)",
+            "某剧 (2020)/Season 01",
+            "某剧 (2020)/Season 01/某剧 - S01E01 - 开端.mkv",
+            "某剧 (2020)/Season 01/某剧 - S01E02.ass",
+            "某剧 (2020)/Season 01/某剧 - S01E02.mkv",
+            "某剧 (2020)/tvshow.nfo",
+            "奥本海默 (2023)",
+            "奥本海默 (2023)/fanart.jpg",
+            "奥本海默 (2023)/poster.jpg",
+            "奥本海默 (2023)/readme.txt",
+            "奥本海默 (2023)/奥本海默 (2023).chs.srt",
+            "奥本海默 (2023)/奥本海默 (2023).mkv",
+            "奥本海默 (2023)/奥本海默 (2023).nfo",
+            "暗黑 (2017)",
+            "暗黑 (2017)/Season 01",
+            "暗黑 (2017)/Season 01/暗黑 - S01E01 - 秘密.mkv",
+            "暗黑 (2017)/poster.jpg",
+            "暗黑 (2017)/tvshow.nfo",
+            "降临 (2016)",
+            "降临 (2016)/降临 (2016).mkv",
+            "降临 (2016)/降临 (2016).nfo",
+            "降临 (2016)/降临 (2016).zh.srt",
+        ].sorted())
+        let nfo = try String(contentsOf: box.url("lib/降临 (2016)/降临 (2016).nfo"), encoding: .utf8)
+        #expect(nfo.contains("<tmdbid>2</tmdbid>"))
+
+        // A second scan finds everything in place.
+        let again = Classifier.units(in: try Scanner.scan(box.url("lib")))
+        #expect(again.count == 4)
+        // The fake has no artwork for these two, so they still lack a poster.
+        #expect(Set(again.filter { !Planner.isOrganized($0) }.map(\.node.name)) == ["降临 (2016)", "某剧 (2020)"])
+
+        let store = JournalStore(directory: box.url("journal"))
+        let journal = try #require(store.latest())
+        #expect(journal.id == run.journal.id)
+        let undo = executor.undo(journal)
+        #expect(undo.problems.isEmpty)
+        #expect(box.listing("lib") == before)
+        #expect(store.latest()?.undone == true)
+    }
+
+    @Test func neverOverwritesAndReportsTheFailure() async throws {
+        let box = try Sandbox()
+        try box.add("lib/a.mkv", "source")
+        try box.add("lib/b.mkv", "existing")
+        let unit = Classifier.units(in: try Scanner.scan(box.url("lib")), rootIsContainer: true)[0]
+        let lib = box.url("lib").path
+        let plan = UnitPlan(unit: unit, status: .ready, operations: [.move(from: "\(lib)/a.mkv", to: "\(lib)/b.mkv")])
+
+        let executor = Executor(store: JournalStore(directory: box.url("journal")), fetch: { _ in Data() })
+        let run = await executor.run([plan], root: lib)
+        #expect(run.results[0].error != nil)
+        #expect(run.journal.entries.isEmpty)
+        #expect(try String(contentsOf: box.url("lib/b.mkv"), encoding: .utf8) == "existing")
+        #expect(try String(contentsOf: box.url("lib/a.mkv"), encoding: .utf8) == "source")
+    }
+
+    @Test func undoLeavesChangedItemsAlone() async throws {
+        let box = try Sandbox()
+        try box.add("lib/a.mkv")
+        let lib = box.url("lib").path
+        let unit = Classifier.units(in: try Scanner.scan(box.url("lib")), rootIsContainer: true)[0]
+        let plan = UnitPlan(unit: unit, status: .ready, operations: [.move(from: "\(lib)/a.mkv", to: "\(lib)/b.mkv")])
+        let executor = Executor(store: JournalStore(directory: box.url("journal")), fetch: { _ in Data() })
+        let run = await executor.run([plan], root: lib)
+
+        // Someone put a new file where the old one was: undo must not replace it.
+        try box.add("lib/a.mkv", "new")
+        let undo = executor.undo(run.journal)
+        #expect(undo.problems.count == 1)
+        #expect(try String(contentsOf: box.url("lib/a.mkv"), encoding: .utf8) == "new")
+        #expect(FileManager.default.fileExists(atPath: "\(lib)/b.mkv"))
+    }
+}

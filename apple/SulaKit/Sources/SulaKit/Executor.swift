@@ -1,0 +1,206 @@
+import Darwin
+import Foundation
+
+public enum FileOpError: Error, LocalizedError, Equatable {
+    case sourceMissing(String)
+    case targetExists(String)
+    case crossVolume(String)
+    case system(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .sourceMissing(let path): "「\(PathUtil.name(path))」已经不在原来的位置"
+        case .targetExists(let path): "「\(PathUtil.name(path))」已存在，没有覆盖"
+        case .crossVolume(let path): "「\(PathUtil.name(path))」的目标在另一个磁盘上，不做跨盘移动"
+        case .system(let message): message
+        }
+    }
+}
+
+/// Runs confirmed plans and can take the last run back. It only renames, creates folders
+/// and writes new files: it never overwrites and never deletes anything permanently.
+public struct Executor: Sendable {
+    public struct UnitResult: Sendable, Identifiable {
+        public var id: UUID
+        public var error: String?
+        public var warnings: [String] = []
+
+        public var succeeded: Bool { error == nil }
+    }
+
+    public struct UndoResult: Sendable {
+        public var journal: Journal
+        public var problems: [String]
+    }
+
+    private let store: JournalStore
+    private let fetch: @Sendable (URL) async throws -> Data
+    private let trash: @Sendable (URL) throws -> Void
+
+    public init(
+        store: JournalStore = .standard,
+        fetch: @escaping @Sendable (URL) async throws -> Data = { try await URLSession.shared.data(from: $0).0 },
+        trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) {
+        self.store = store
+        self.fetch = fetch
+        self.trash = trash
+    }
+
+    /// Executes the plans in order. A failed step stops that unit only; what already
+    /// happened stays in the journal so the whole run can be undone.
+    public func run(
+        _ plans: [UnitPlan], root: String, progress: @Sendable (UnitResult) async -> Void = { _ in }
+    ) async -> (journal: Journal, results: [UnitResult]) {
+        var journal = Journal(root: root)
+        var results: [UnitResult] = []
+
+        for plan in plans {
+            var result = UnitResult(id: plan.id)
+            for operation in plan.operations {
+                do {
+                    try await apply(operation, journal: &journal, warnings: &result.warnings)
+                } catch {
+                    result.error = error.localizedDescription
+                    break
+                }
+            }
+            // Saved after every unit, so a crash mid-run still leaves an undoable record.
+            if !journal.entries.isEmpty {
+                do {
+                    try store.save(journal)
+                } catch {
+                    result.warnings.append("撤销记录没有保存成功：\(error.localizedDescription)")
+                }
+            }
+            results.append(result)
+            await progress(result)
+        }
+        return (journal, results)
+    }
+
+    private func apply(_ operation: Operation, journal: inout Journal, warnings: inout [String]) async throws {
+        let files = FileManager.default
+        switch operation {
+        case .createDirectory(let path):
+            if FileOps.isDirectory(path) { return }
+            try FileOps.makeDirectory(path)
+            journal.entries.append(JournalEntry(kind: .createdDirectory, path: path))
+
+        case .move(let from, let to):
+            try FileOps.rename(from, to)
+            journal.entries.append(JournalEntry(kind: .moved, from: from, path: to))
+
+        case .writeText(let path, let content):
+            if files.fileExists(atPath: path) {
+                warnings.append("「\(PathUtil.name(path))」已存在，没有覆盖")
+                return
+            }
+            try Data(content.utf8).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            journal.entries.append(JournalEntry(kind: .createdFile, path: path))
+
+        case .download(let url, let path):
+            if files.fileExists(atPath: path) { return }
+            // A missing image never fails the unit: the names and NFO are what matter.
+            do {
+                let data = try await fetch(url)
+                try data.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+                journal.entries.append(JournalEntry(kind: .createdFile, path: path))
+            } catch {
+                warnings.append("「\(PathUtil.name(path))」没有下载成功")
+            }
+
+        case .removeEmptyDirectory(let path):
+            if rmdir(path) == 0 {
+                journal.entries.append(JournalEntry(kind: .removedDirectory, path: path))
+            }
+        }
+    }
+
+    /// Takes a run back, newest change first. Anything that no longer looks the way the
+    /// run left it is left alone and reported.
+    public func undo(_ journal: Journal) -> UndoResult {
+        let files = FileManager.default
+        var problems: [String] = []
+
+        for entry in journal.entries.reversed() {
+            let name = PathUtil.name(entry.path)
+            switch entry.kind {
+            case .moved:
+                guard let from = entry.from else { continue }
+                do {
+                    try FileOps.rename(entry.path, from)
+                } catch {
+                    problems.append("「\(name)」没有改回去：\(error.localizedDescription)")
+                }
+            case .createdFile:
+                guard files.fileExists(atPath: entry.path) else { continue }
+                do {
+                    try trash(URL(fileURLWithPath: entry.path))
+                } catch {
+                    problems.append("「\(name)」无法移到废纸篓，保留在原处")
+                }
+            case .createdDirectory:
+                if rmdir(entry.path) != 0, files.fileExists(atPath: entry.path) {
+                    problems.append("文件夹「\(name)」里还有内容，保留在原处")
+                }
+            case .removedDirectory:
+                if !FileOps.isDirectory(entry.path) {
+                    try? FileOps.makeDirectory(entry.path)
+                }
+            }
+        }
+
+        var updated = journal
+        updated.undone = true
+        do {
+            try store.save(updated)
+        } catch {
+            problems.append("撤销记录没有更新：\(error.localizedDescription)")
+        }
+        return UndoResult(journal: updated, problems: problems)
+    }
+}
+
+enum FileOps {
+    static func isDirectory(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    static func makeDirectory(_ path: String) throws {
+        do {
+            try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+        } catch {
+            throw FileOpError.system("无法创建文件夹「\(PathUtil.name(path))」：\(error.localizedDescription)")
+        }
+    }
+
+    /// Renames within one volume and never replaces an existing item. A case-only rename
+    /// (`movie` → `Movie`) is the same item on a case-insensitive volume and is allowed.
+    static func rename(_ from: String, _ to: String) throws {
+        var source = stat()
+        guard lstat(from, &source) == 0 else { throw FileOpError.sourceMissing(from) }
+        var target = stat()
+        let targetExists = lstat(to, &target) == 0
+        let sameItem = targetExists && source.st_dev == target.st_dev && source.st_ino == target.st_ino
+
+        if targetExists, !sameItem { throw FileOpError.targetExists(to) }
+        if !sameItem {
+            // Atomic "fail if it exists", where the volume supports it.
+            if renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 { return }
+            let code = errno
+            switch code {
+            case EEXIST: throw FileOpError.targetExists(to)
+            case EXDEV: throw FileOpError.crossVolume(to)
+            case ENOTSUP, EINVAL: break
+            default: throw FileOpError.system("「\(PathUtil.name(from))」改名失败：\(String(cString: strerror(code)))")
+            }
+        }
+        guard Darwin.rename(from, to) == 0 else {
+            let code = errno
+            if code == EXDEV { throw FileOpError.crossVolume(to) }
+            throw FileOpError.system("「\(PathUtil.name(from))」改名失败：\(String(cString: strerror(code)))")
+        }
+    }
+}

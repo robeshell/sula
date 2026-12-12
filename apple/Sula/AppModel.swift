@@ -37,6 +37,13 @@ final class AppModel {
     var notice: Notice?
     var isPickingFolder = false
 
+    /// Download leftovers found in the picked folder. Never selected for the user.
+    private(set) var leftovers: [Leftover] = []
+    private(set) var leftoverErrors: [String: String] = [:]
+    var leftoverChecked: Set<String> = []
+    private(set) var isCleaning = false
+    private var rootIsContainer = false
+
     /// Units the agent is being asked about right now.
     private(set) var advising: Set<UUID> = []
     /// Which local agent gives suggestions; nil turns them off.
@@ -125,14 +132,24 @@ final class AppModel {
         summary = nil
         phase = .scanning
 
+        leftovers = []
+        leftoverChecked = []
+        leftoverErrors = [:]
+
         work = Task {
             do {
-                let units = try await Task.detached(priority: .userInitiated) {
+                let (units, junk, container) = try await Task.detached(priority: .userInitiated) {
                     let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     let tree = try Scanner.scan(url)
-                    return Classifier.units(in: tree, rootIsContainer: !isFolder || Scanner.isSharedLocation(url.path))
+                    let container = !isFolder || Scanner.isSharedLocation(url.path)
+                    return (
+                        Classifier.units(in: tree, rootIsContainer: container),
+                        Cleanup.leftovers(in: tree, rootIsContainer: container), container
+                    )
                 }.value
                 guard !Task.isCancelled else { return }
+                rootIsContainer = container
+                leftovers = junk
                 plans = units.map(Organizer.initialPlan)
                 phase = .review
                 await resolvePending()
@@ -155,6 +172,56 @@ final class AppModel {
         selection = nil
         summary = nil
         phase = .idle
+        leftovers = []
+        leftoverChecked = []
+        leftoverErrors = [:]
+    }
+
+    // MARK: - Cleanup
+
+    /// Reads the folder again for leftovers: organizing renames folders, so the list
+    /// from the first scan no longer points at the right places.
+    private func refreshLeftovers() async {
+        guard let root else { return }
+        let container = rootIsContainer
+        let found = await Task.detached {
+            (try? Scanner.scan(root)).map { Cleanup.leftovers(in: $0, rootIsContainer: container) }
+        }.value
+        guard let found, self.root == root else { return }
+        leftovers = found
+        leftoverChecked.formIntersection(found.map(\.path))
+        leftoverErrors = [:]
+    }
+
+    /// Moves the ticked leftovers to the Trash. Its own run in the journal, so it can be undone.
+    func cleanUp() {
+        guard let root, phase == .review, !isCleaning else { return }
+        let chosen = leftovers.filter { leftoverChecked.contains($0.path) }
+        guard !chosen.isEmpty else { return }
+        isCleaning = true
+        let store = store
+        Task {
+            let ids = Dictionary(uniqueKeysWithValues: chosen.map { (UUID(), $0.path) })
+            let steps = ids.map { Executor.Step(id: $0.key, operations: [.trash($0.value)]) }
+            let run = await Executor(store: store).run(steps: steps, root: root.path)
+            if !run.journal.entries.isEmpty { lastJournal = run.journal }
+            var errors: [String: String] = [:]
+            for result in run.results {
+                if let path = ids[result.id], let error = result.error { errors[path] = error }
+            }
+            let moved = chosen.count - errors.count
+            leftovers.removeAll { leftoverChecked.contains($0.path) && errors[$0.path] == nil }
+            leftoverChecked = Set(errors.keys)
+            leftoverErrors = errors
+            isCleaning = false
+            if moved > 0 {
+                // Plans were made from the old listing; read the folder again so none refers to a removed file.
+                open(root)
+                summary = errors.isEmpty ? "已把 \(moved) 个文件移到废纸篓" : "\(moved) 个移到了废纸篓，\(errors.count) 个没有动"
+                leftoverChecked = Set(errors.keys)
+                leftoverErrors = errors
+            }
+        }
     }
 
     /// Matches everything still waiting, a few at a time; rows fill in as answers arrive.
@@ -265,6 +332,7 @@ final class AppModel {
             summary = failed == 0 ? "已整理 \(succeeded) 项" : "已整理 \(succeeded) 项，\(failed) 项没有完成"
             followRenamedRoot(selected, run.results)
             phase = .review
+            await refreshLeftovers()
         }
     }
 

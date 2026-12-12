@@ -47,12 +47,20 @@ public struct Executor: Sendable {
     private let store: JournalStore
     private let fetch: @Sendable (URL) async throws -> Data
     private let trash: @Sendable (URL) throws -> Void
+    private let discard: @Sendable (URL) throws -> URL?
 
+    /// - Parameter discard: moves a file to the Trash and says where it ended up.
     public init(
         store: JournalStore = .standard,
         fetch: @escaping @Sendable (URL) async throws -> Data = { try await URLSession.shared.data(from: $0).0 },
-        trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+        trash: @escaping @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
+        discard: @escaping @Sendable (URL) throws -> URL? = { url in
+            var result: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+            return result as URL?
+        }
     ) {
+        self.discard = discard
         self.store = store
         self.fetch = fetch
         self.trash = trash
@@ -119,6 +127,16 @@ public struct Executor: Sendable {
             // Recorded as a new file, so undo moves the copy to the Trash and leaves the original.
             journal.entries.append(JournalEntry(kind: .createdFile, path: to))
 
+        case .trash(let path):
+            guard files.fileExists(atPath: path) else { throw FileOpError.sourceMissing(path) }
+            do {
+                // Where there is no Trash (some network shares) this fails, and the file stays.
+                let landed = try discard(URL(fileURLWithPath: path))
+                journal.entries.append(JournalEntry(kind: .trashed, from: landed == nil ? nil : path, path: landed?.path ?? path))
+            } catch {
+                throw FileOpError.system("「\(PathUtil.name(path))」无法移到废纸篓，没有动它")
+            }
+
         case .writeText(let path, let content):
             if files.fileExists(atPath: path) {
                 warnings.append("「\(PathUtil.name(path))」已存在，没有覆盖")
@@ -171,6 +189,16 @@ public struct Executor: Sendable {
             case .createdDirectory:
                 if rmdir(entry.path) != 0, files.fileExists(atPath: entry.path) {
                     problems.append("文件夹「\(name)」里还有内容，保留在原处")
+                }
+            case .trashed:
+                guard let from = entry.from else {
+                    problems.append("「\(name)」在废纸篓里，需要手动放回")
+                    continue
+                }
+                do {
+                    try FileOps.rename(entry.path, from)
+                } catch {
+                    problems.append("「\(PathUtil.name(from))」没有从废纸篓放回：\(error.localizedDescription)")
                 }
             case .removedDirectory:
                 if !FileOps.isDirectory(entry.path) {

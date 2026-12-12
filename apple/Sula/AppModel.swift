@@ -37,6 +37,18 @@ final class AppModel {
     var notice: Notice?
     var isPickingFolder = false
 
+    /// Units the agent is being asked about right now.
+    private(set) var advising: Set<UUID> = []
+    /// Which local agent gives suggestions; nil turns them off.
+    var agent: CommandAdvisor.Agent? {
+        didSet {
+            UserDefaults.standard.set(agent?.rawValue ?? "off", forKey: "agent")
+            guard phase == .review else { return }
+            for index in plans.indices where plans[index].advice?.isError == true { plans[index].advice = nil }
+            Task { await askAgent() }
+        }
+    }
+
     private var tmdbKey: String?
     private var work: Task<Void, Never>?
     private let store = JournalStore.standard
@@ -48,6 +60,12 @@ final class AppModel {
         let key = Keychain.read(Self.keyAccount)
         tmdbKey = key
         hasKey = key != nil
+        // agy unless the user picked another agent or turned suggestions off.
+        agent = switch UserDefaults.standard.string(forKey: "agent") {
+        case "off": nil
+        case let name?: CommandAdvisor.Agent(rawValue: name) ?? .agy
+        case nil: .agy
+        }
         #if DEBUG
         if DemoProvider.isEnabled { hasKey = true }
         #endif
@@ -68,9 +86,18 @@ final class AppModel {
 
     private var organizer: Organizer? {
         #if DEBUG
-        if DemoProvider.isEnabled { return Organizer(provider: DemoProvider()) }
+        if DemoProvider.isEnabled { return Organizer(provider: DemoProvider(), advisor: advisor) }
         #endif
-        return tmdbKey.map { Organizer(provider: TMDBClient(key: $0)) }
+        return tmdbKey.map { Organizer(provider: TMDBClient(key: $0), advisor: advisor) }
+    }
+
+    private var advisor: Advisor? {
+        agent.flatMap { CommandAdvisor(agent: $0) }
+    }
+
+    /// False when the chosen agent is not installed on this Mac.
+    var agentIsInstalled: Bool {
+        agent.map { CommandAdvisor.locate($0) != nil } ?? true
     }
 
     var selectedPlan: UnitPlan? {
@@ -146,6 +173,32 @@ final class AppModel {
                     break
                 }
                 apply(plan)
+                addNext()
+            }
+        }
+        await askAgent()
+    }
+
+    /// Hands what the rules could not settle to the agent, two at a time. Its answer
+    /// replaces the plan as a suggestion; nothing is ticked for the user.
+    private func askAgent() async {
+        guard let organizer, organizer.hasAdvisor else { return }
+        var waiting = plans.filter { $0.wantsAdvice && !advising.contains($0.id) }.makeIterator()
+        await withTaskGroup(of: (UnitPlan, UnitPlan).self) { group in
+            @MainActor func addNext() {
+                guard let plan = waiting.next() else { return }
+                advising.insert(plan.id)
+                group.addTask { (plan, await organizer.advise(plan)) }
+            }
+            for _ in 0..<2 { addNext() }
+            for await (asked, answer) in group {
+                advising.remove(asked.id)
+                if Task.isCancelled {
+                    group.cancelAll()
+                    continue
+                }
+                // The user may have decided in the meantime; their choice stands.
+                if let now = plans.first(where: { $0.id == asked.id }), now.wantsAdvice { apply(answer) }
                 addNext()
             }
         }

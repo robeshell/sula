@@ -3,13 +3,16 @@ import Foundation
 /// Scan snapshot → plan, for one unit at a time. Nothing here changes the disk.
 public struct Organizer: Sendable {
     private let provider: MetadataProvider
+    private let advisor: Advisor?
     private let exists: @Sendable (String) -> Bool
 
     public init(
         provider: MetadataProvider,
+        advisor: Advisor? = nil,
         exists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     ) {
         self.provider = provider
+        self.advisor = advisor
         self.exists = exists
     }
 
@@ -20,12 +23,15 @@ public struct Organizer: Sendable {
 
     /// Matches the unit and builds its plan.
     /// - Parameter choice: a candidate the user picked; skips matching and counts as confirmed.
-    public func resolve(_ unit: MediaUnit, choice: Candidate? = nil, candidates: [Candidate] = []) async -> UnitPlan {
+    /// - Parameter confirmed: false when the choice is a suggestion the user has not approved yet.
+    public func resolve(
+        _ unit: MediaUnit, choice: Candidate? = nil, candidates: [Candidate] = [], confirmed: Bool = true
+    ) async -> UnitPlan {
         // A show that is already in order only lacks optional artwork: when the lookup
         // finds nothing or fails, it stays done instead of asking for attention.
         let settled = unit.kind == .show && Planner.isSettled(unit)
         do {
-            var match = MatchResult(best: choice, candidates: candidates, confident: true)
+            var match = MatchResult(best: choice, candidates: candidates, confident: confirmed)
             if choice == nil {
                 guard !unit.query.title.isEmpty else {
                     return UnitPlan(unit: unit, status: .unmatched, notes: ["文件名里没有可识别的片名"])
@@ -70,6 +76,43 @@ public struct Organizer: Sendable {
         } catch {
             if settled { return UnitPlan(unit: unit, status: .done, notes: ["没有取到季海报和分集剧照"]) }
             return UnitPlan(unit: unit, status: .failed(error.localizedDescription), candidates: candidates)
+        }
+    }
+
+    public var hasAdvisor: Bool { advisor != nil }
+
+    /// Asks the agent about a unit the rules could not settle. The agent only names a
+    /// title: the lookup, the plan and the confirmation stay here and with the user, so
+    /// the result is never better than "uncertain".
+    public func advise(_ plan: UnitPlan) async -> UnitPlan {
+        guard let advisor, plan.wantsAdvice else { return plan }
+        var plan = plan
+        do {
+            var advice = try await advisor.advise(AdviceRequest(plan))
+            plan.advice = advice
+            var candidates = plan.candidates
+            var pick = advice.tmdbID.flatMap { id in candidates.first { $0.id == id } }
+            if pick == nil, !advice.title.isEmpty {
+                let query = ParsedName(title: advice.title, year: advice.year)
+                let found = try await Matcher.match(query, kind: plan.unit.kind, provider: provider)
+                pick = found.best
+                candidates += found.candidates.filter { new in !candidates.contains { $0.id == new.id } }
+            }
+            guard let pick else { return plan }
+            advice.pickedMatch = true
+            if pick.id == plan.match?.id, !plan.operations.isEmpty {
+                plan.advice = advice
+                return plan
+            }
+            var suggested = await resolve(plan.unit, choice: pick, candidates: Array(candidates.prefix(12)), confirmed: false)
+            if case .failed = suggested.status { return plan }
+            suggested.advice = advice
+            return suggested
+        } catch is CancellationError {
+            return plan
+        } catch {
+            plan.advice = Advice(reason: error.localizedDescription, isError: true)
+            return plan
         }
     }
 

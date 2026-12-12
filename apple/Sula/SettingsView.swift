@@ -1,3 +1,4 @@
+import SulaKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -13,7 +14,8 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        Form {
+        @Bindable var model = model
+        return Form {
             Section {
                 SecureField("TMDB 密钥", text: $key, prompt: Text("API 密钥或读访问令牌"))
                     .onSubmit(save)
@@ -27,6 +29,21 @@ struct SettingsView: View {
             } footer: {
                 Text("密钥保存在系统钥匙串里。可以在 themoviedb.org 的账户设置 → API 中申请。")
                     .foregroundStyle(.secondary)
+            }
+            Section {
+                Picker("拿不准时问", selection: $model.agent) {
+                    Text("不问").tag(CommandAdvisor.Agent?.none)
+                    ForEach(CommandAdvisor.Agent.allCases, id: \.self) { agent in
+                        Text(agent.displayName).tag(CommandAdvisor.Agent?.some(agent))
+                    }
+                }
+            } footer: {
+                if model.agentIsInstalled {
+                    Text("agent 只看文件名、只给建议，改名仍然要你确认。").foregroundStyle(.secondary)
+                } else {
+                    Label("这台 Mac 上没有找到它，不会去问", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
             }
         }
         .formStyle(.grouped)

@@ -240,6 +240,82 @@ func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode
     }
 }
 
+private struct FakeAdvisor: Advisor {
+    var advice: Advice
+    func advise(_ request: AdviceRequest) async throws -> Advice { advice }
+}
+
+@Suite struct AdvisorTests {
+    let provider = FakeProvider(
+        titles: [
+            "Some Show": TitleDetails(tmdbID: 3, kind: .show, title: "某剧", originalTitle: "Some Show", year: 2020),
+            "Dark": TitleDetails(tmdbID: 9, kind: .show, title: "暗黑", originalTitle: "Dark", year: 2017),
+        ],
+        episodes: [])
+
+    private func unmatched() async -> UnitPlan {
+        let unit = Classifier.units(in: node("/lib", dirs: [node("/lib/dk.s01.x265", files: ["dk.s01e01.mkv"])]))[0]
+        return await Organizer(provider: provider) { _ in false }.resolve(unit)
+    }
+
+    @Test func aSuggestedTitleIsLookedUpAndStillNeedsConfirming() async {
+        let plan = await unmatched()
+        #expect(plan.status == .unmatched)
+        let advisor = FakeAdvisor(advice: Advice(title: "Dark", year: 2017, reason: "dk 是 Dark 的缩写"))
+        let advised = await Organizer(provider: provider, advisor: advisor) { _ in false }.advise(plan)
+        #expect(advised.match?.id == 9)
+        #expect(advised.status == .uncertain)
+        #expect(advised.advice?.reason == "dk 是 Dark 的缩写")
+        #expect(advised.advice?.pickedMatch == true)
+        #expect(!advised.operations.isEmpty)
+        #expect(!advised.wantsAdvice)
+    }
+
+    @Test func anUnknownTitleOrAFailureLeavesThePlanAlone() async {
+        let plan = await unmatched()
+        let lost = await Organizer(provider: provider, advisor: FakeAdvisor(advice: Advice(tmdbID: 404, title: "Nothing Like It")))
+            { _ in false }.advise(plan)
+        #expect(lost.status == .unmatched)
+        #expect(lost.operations.isEmpty)
+
+        struct Broken: Advisor {
+            func advise(_ request: AdviceRequest) async throws -> Advice { throw AdvisorError.notInstalled("agy") }
+        }
+        let failed = await Organizer(provider: provider, advisor: Broken()) { _ in false }.advise(plan)
+        #expect(failed.status == .unmatched)
+        #expect(failed.advice?.isError == true)
+    }
+
+    @Test func readsBothCommandLineFormats() throws {
+        let agy = #"{"status":"SUCCESS","response":"x","structured_output":{"tmdb_id":null,"title":"Dark","year":2017,"reason":"缩写"}}"#
+        #expect(try CommandAdvisor.parse(Data(agy.utf8)) == Advice(title: "Dark", year: 2017, reason: "缩写"))
+        let text = #"{"is_error":false,"result":"好的：{\"tmdb_id\":9,\"title\":\"Dark\",\"year\":null,\"reason\":\"\"}"}"#
+        #expect(try CommandAdvisor.parse(Data(text.utf8)) == Advice(tmdbID: 9, title: "Dark"))
+        #expect(throws: AdvisorError.self) { try CommandAdvisor.parse(Data(#"{"status":"ERROR"}"#.utf8)) }
+        #expect(throws: AdvisorError.unreadable) { try CommandAdvisor.parse(Data("not json".utf8)) }
+    }
+
+    @Test func theCommandOnlyGetsNamesAndReadOnlyFlags() async throws {
+        let plan = await unmatched()
+        let seen = Seen()
+        let advisor = CommandAdvisor(agent: .agy, executable: URL(fileURLWithPath: "/bin/agy")) { _, arguments in
+            await seen.set(arguments)
+            return Data(#"{"status":"SUCCESS","structured_output":{"tmdb_id":null,"title":"","year":null,"reason":"看不出来"}}"#.utf8)
+        }
+        #expect(try await advisor.advise(AdviceRequest(plan)).reason == "看不出来")
+        let arguments = await seen.arguments
+        #expect(arguments.contains("--sandbox"))
+        #expect(arguments[arguments.firstIndex(of: "--mode")! + 1] == "plan")
+        #expect(arguments[1].contains("dk.s01e01.mkv"))
+        #expect(!arguments[1].contains("/lib"))
+    }
+}
+
+private actor Seen {
+    var arguments: [String] = []
+    func set(_ value: [String]) { arguments = value }
+}
+
 @Suite struct ExecutorTests {
     let provider = FakeProvider(
         titles: [

@@ -107,6 +107,26 @@ struct InspectorView: View {
 
     @ViewBuilder private func matchSection(_ plan: UnitPlan) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if model.advising.contains(plan.id) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("agent 正在看…").font(.system(size: 12)).foregroundStyle(Skin.soft)
+                }
+            } else if let advice = plan.advice, !advice.reason.isEmpty {
+                // What the agent said. It only suggests: the button below is still the user's.
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: advice.isError ? "exclamationmark.bubble" : "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(advice.isError ? Skin.faint : Skin.amber)
+                    Text(advice.reason)
+                        .font(.system(size: 12))
+                        .foregroundStyle(advice.isError ? Skin.faint : Skin.soft)
+                        .textSelection(.enabled)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.07)))
+            }
             if plan.status == .uncertain, let match = plan.match {
                 Button {
                     model.choose(match, for: plan.id)

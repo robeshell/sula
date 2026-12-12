@@ -185,6 +185,8 @@ public struct UnitPlan: Identifiable, Sendable {
     public var notes: [String]
     /// Where the unit ends up; nil until a plan exists.
     public var targetPath: String?
+    /// What the agent said about this unit, when it was asked.
+    public var advice: Advice?
 
     public var id: UUID { unit.id }
 
@@ -199,6 +201,11 @@ public struct UnitPlan: Identifiable, Sendable {
         self.operations = operations
         self.notes = notes
         self.targetPath = targetPath
+    }
+
+    /// The rules could not settle this one, so the agent may be asked.
+    public var wantsAdvice: Bool {
+        (status == .uncertain || status == .unmatched) && advice == nil
     }
 
     public var isExecutable: Bool {

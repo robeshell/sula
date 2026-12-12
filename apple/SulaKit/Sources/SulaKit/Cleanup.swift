@@ -1,0 +1,78 @@
+import Foundation
+
+/// A file left behind by a download that has no use in a media library.
+public struct Leftover: Identifiable, Sendable, Hashable {
+    public enum Kind: String, Sendable, CaseIterable {
+        case torrent
+        case link
+        case advert
+        case sample
+    }
+
+    public var path: String
+    public var size: Int64
+    public var kind: Kind
+
+    public var id: String { path }
+}
+
+/// Finds leftovers inside movie and show folders. It only points them out: nothing is
+/// selected for the user, and removing them is a separate, confirmed step.
+public enum Cleanup {
+    public static func leftovers(in root: DirNode, rootIsContainer: Bool = false) -> [Leftover] {
+        var seen = Set<String>()
+        var found: [Leftover] = []
+        // A loose movie shares its folder with other things, so only real unit folders are looked at.
+        for unit in Classifier.units(in: root, rootIsContainer: rootIsContainer) where unit.looseFile == nil {
+            guard seen.insert(unit.node.path).inserted else { continue }
+            collect(unit.node, inSampleFolder: false, into: &found)
+        }
+        return found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    private static func collect(_ node: DirNode, inSampleFolder: Bool, into found: inout [Leftover]) {
+        let videoStems = node.files.filter(Classifier.isMainVideo).map { PathUtil.splitExtension($0.name).stem }
+        for file in node.files {
+            if let kind = kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder) {
+                found.append(Leftover(path: PathUtil.join(node.path, file.name), size: file.size, kind: kind))
+            }
+        }
+        for dir in node.dirs {
+            let isSample = sampleFolders.contains(dir.name.lowercased())
+            // Extras, featurettes and the like are the user's; only sample folders are looked into.
+            if Classifier.isExtrasFolder(dir.name), !isSample { continue }
+            collect(dir, inSampleFolder: inSampleFolder || isSample, into: &found)
+        }
+    }
+
+    static func kind(of file: FileEntry, videoStems: [String] = [], inSampleFolder: Bool = false) -> Leftover.Kind? {
+        let (stem, rawExt) = PathUtil.splitExtension(file.name)
+        let ext = rawExt.lowercased()
+        if ext == "torrent" { return .torrent }
+        if linkExtensions.contains(ext) { return .link }
+        if Classifier.isVideo(file.name) {
+            return inSampleFolder || !Classifier.isMainVideo(file) ? .sample : nil
+        }
+        guard advertExtensions.contains(ext) else { return nil }
+        // Artwork and anything named after a video belongs to the library, whatever it is called.
+        let name = stem.precomposedStringWithCompatibilityMapping.lowercased()
+        if artworkNames.contains(name) || name.hasSuffix("-poster") || name.hasSuffix("-fanart") || name.hasSuffix("-thumb") {
+            return nil
+        }
+        if videoStems.contains(where: { stem.hasPrefix($0) }) { return nil }
+        return advertWords.contains(where: name.contains) ? .advert : nil
+    }
+
+    private static let sampleFolders: Set<String> = ["sample", "samples"]
+    private static let linkExtensions: Set<String> = ["url", "website", "webloc", "lnk"]
+    private static let advertExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "txt", "html", "htm", "mht"]
+    private static let artworkNames: Set<String> = [
+        "poster", "folder", "cover", "fanart", "backdrop", "banner", "thumb", "logo", "clearart", "clearlogo",
+        "landscape", "disc",
+    ]
+    private static let advertWords = [
+        "www.", "最新地址", "最新网址", "发布页", "发布站", "更多资源", "更多电影", "更多精彩", "更多高清", "扫码", "二维码",
+        "公众号", "关注微信", "微信号", "广告", "下载必看", "防失联", "免费电影", "高清电影", "电影天堂",
+        "rarbg", "yts.", "yify", "torrentgalaxy", "downloaded from", "visit us",
+    ]
+}

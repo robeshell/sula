@@ -6,6 +6,7 @@ struct ContentView: View {
     @State private var light = PointerLight()
     @State private var confirmingRun = false
     @State private var confirmingUndo = false
+    @State private var showingCleanup = false
     @State private var showingInspector = true
     @State private var dropTargeted = false
 
@@ -50,12 +51,15 @@ struct ContentView: View {
         } message: {
             Text("会按方案改名、移动，并写入缺少的 NFO 和图片。已有的文件不会被覆盖，整理后可以撤销。")
         }
+        .sheet(isPresented: $showingCleanup) {
+            CleanupView().environment(model)
+        }
         .confirmationDialog("撤销上一次操作？", isPresented: $confirmingUndo) {
             Button("撤销") { model.undoLastRun() }
             Button("取消", role: .cancel) {}
         } message: {
             if let journal = model.lastJournal {
-                Text("\(journal.date.formatted(date: .abbreviated, time: .shortened)) 的 \(journal.entries.count) 处改动会改回原样。当时新写入或复制出来的文件会移到废纸篓。")
+                Text("\(journal.date.formatted(date: .abbreviated, time: .shortened)) 的 \(journal.entries.count) 处改动会改回原样。当时新写入或复制出来的文件会移到废纸篓，清理掉的文件会放回原处。")
             }
         }
         .alert(item: $model.notice) { notice in
@@ -82,7 +86,7 @@ struct ContentView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        Dock(run: { confirmingRun = true }, undo: { confirmingUndo = true })
+        Dock(run: { confirmingRun = true }, undo: { confirmingUndo = true }, cleanup: { showingCleanup = true })
     }
 
     // MARK: - Review
@@ -337,6 +341,7 @@ private struct Dock: View {
     @Environment(AppModel.self) private var model
     var run: () -> Void
     var undo: () -> Void
+    var cleanup: () -> Void
 
     var body: some View {
         Group {
@@ -360,6 +365,14 @@ private struct Dock: View {
                 }
 
                 Spacer(minLength: 0)
+
+                if !model.leftovers.isEmpty {
+                    Button(action: cleanup) {
+                        Label("残留 \(model.leftovers.count)", systemImage: "trash")
+                    }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(model.phase != .review)
+                }
 
                 Button(action: undo) {
                     Label("撤销上一次", systemImage: "arrow.uturn.backward")

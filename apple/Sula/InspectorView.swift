@@ -279,6 +279,8 @@ private struct OperationRow: View {
             return ("arrow.turn.down.right", Skin.copper, "移动", [model.display(from), model.display(to)])
         case .copy(let from, let to):
             return ("doc.on.doc", Skin.sky, "复制", [model.display(from), model.display(to)])
+        case .trash(let path):
+            return ("trash", Skin.red, "移到废纸篓", [model.display(path)])
         case .writeText(let path, _):
             return ("doc.text", Skin.green, "写入 NFO", [model.display(path)])
         case .download(_, let path):

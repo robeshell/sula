@@ -7,6 +7,9 @@ public struct JournalEntry: Codable, Sendable, Equatable {
         case createdDirectory
         case createdFile
         case removedDirectory
+        /// A file moved to the Trash: `from` is where it was, `path` where it is now.
+        /// `from` is nil when the system did not say where the file went.
+        case trashed
     }
 
     public var kind: Kind

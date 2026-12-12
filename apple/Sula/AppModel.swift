@@ -1,0 +1,255 @@
+import Foundation
+import Observation
+import SulaKit
+
+struct Notice: Identifiable {
+    let id = UUID()
+    var title: String
+    var message: String
+}
+
+/// The one piece of state behind the window: the picked folder, its plans, and the last run.
+@MainActor @Observable
+final class AppModel {
+    enum Phase {
+        case idle
+        case scanning
+        case review
+        case executing
+    }
+
+    private(set) var phase: Phase = .idle
+    private(set) var root: URL?
+    private(set) var plans: [UnitPlan] = []
+    private(set) var results: [UUID: Executor.UnitResult] = [:]
+    private(set) var lastJournal: Journal?
+    private(set) var hasKey: Bool
+    private(set) var summary: String?
+    var checked: Set<UUID> = []
+    var selection: UUID?
+    var notice: Notice?
+    var isPickingFolder = false
+
+    private var tmdbKey: String?
+    private var work: Task<Void, Never>?
+    private let store = JournalStore.standard
+    private static let keyAccount = "tmdb"
+
+    static let shared = AppModel()
+
+    init() {
+        let key = Keychain.read(Self.keyAccount)
+        tmdbKey = key
+        hasKey = key != nil
+        lastJournal = store.latest().flatMap { $0.undone ? nil : $0 }
+    }
+
+    private var organizer: Organizer? {
+        tmdbKey.map { Organizer(provider: TMDBClient(key: $0)) }
+    }
+
+    var executableCount: Int {
+        plans.filter { checked.contains($0.id) && $0.isExecutable }.count
+    }
+
+    var pendingCount: Int {
+        plans.filter { $0.status == .pending }.count
+    }
+
+    // MARK: - Scan and match
+
+    func open(_ url: URL) {
+        guard phase != .executing else { return }
+        work?.cancel()
+        root = url
+        plans = []
+        checked = []
+        results = [:]
+        selection = nil
+        summary = nil
+        phase = .scanning
+
+        work = Task {
+            do {
+                let units = try await Task.detached(priority: .userInitiated) {
+                    let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    let tree = try Scanner.scan(url)
+                    return Classifier.units(in: tree, rootIsContainer: !isFolder || Scanner.isSharedLocation(url.path))
+                }.value
+                guard !Task.isCancelled else { return }
+                plans = units.map(Organizer.initialPlan)
+                phase = .review
+                await resolvePending()
+            } catch {
+                guard !Task.isCancelled else { return }
+                root = nil
+                phase = .idle
+                notice = Notice(title: "无法读取这个位置", message: error.localizedDescription)
+            }
+        }
+    }
+
+    func close() {
+        guard phase != .executing else { return }
+        work?.cancel()
+        root = nil
+        plans = []
+        checked = []
+        results = [:]
+        selection = nil
+        summary = nil
+        phase = .idle
+    }
+
+    /// Matches everything still waiting, a few at a time; rows fill in as answers arrive.
+    private func resolvePending() async {
+        guard let organizer else { return }
+        var waiting = plans.filter { $0.status == .pending }.map(\.unit).makeIterator()
+        await withTaskGroup(of: UnitPlan.self) { group in
+            func addNext() {
+                guard let unit = waiting.next() else { return }
+                group.addTask { await organizer.resolve(unit) }
+            }
+            for _ in 0..<6 { addNext() }
+            for await plan in group {
+                if Task.isCancelled {
+                    group.cancelAll()
+                    break
+                }
+                apply(plan)
+                addNext()
+            }
+        }
+    }
+
+    private func apply(_ plan: UnitPlan) {
+        guard let index = plans.firstIndex(where: { $0.id == plan.id }) else { return }
+        plans[index] = plan
+        Organizer.flagDuplicateTargets(&plans)
+        if plans[index].status == .ready {
+            checked.insert(plan.id)
+        } else {
+            checked.remove(plan.id)
+        }
+    }
+
+    func retryFailed() {
+        guard phase == .review else { return }
+        work?.cancel()
+        for index in plans.indices {
+            if case .failed = plans[index].status { plans[index].status = .pending }
+        }
+        work = Task { await resolvePending() }
+    }
+
+    /// The user picked a candidate: plan with it and treat it as confirmed.
+    func choose(_ candidate: Candidate, for id: UUID) {
+        guard let organizer, let plan = plans.first(where: { $0.id == id }) else { return }
+        Task {
+            apply(await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates))
+        }
+    }
+
+    func search(_ query: String, for id: UUID) async {
+        guard let organizer, let index = plans.firstIndex(where: { $0.id == id }) else { return }
+        let kind = plans[index].unit.kind
+        do {
+            let found = try await organizer.search(query, kind: kind)
+            guard let index = plans.firstIndex(where: { $0.id == id }) else { return }
+            plans[index].candidates = Array(found.prefix(8))
+            if found.isEmpty { notice = Notice(title: "没有找到", message: "TMDB 上没有「\(query)」的结果。") }
+        } catch {
+            notice = Notice(title: "搜索失败", message: error.localizedDescription)
+        }
+    }
+
+    // MARK: - Execute and undo
+
+    func execute() {
+        guard let root, phase == .review else { return }
+        let selected = plans.filter { checked.contains($0.id) && $0.isExecutable }
+        guard !selected.isEmpty else { return }
+        phase = .executing
+        summary = nil
+        let store = store
+
+        Task {
+            let run = await Executor(store: store).run(selected, root: root.path) { [weak self] result in
+                await self?.record(result)
+            }
+            if !run.journal.entries.isEmpty { lastJournal = run.journal }
+            let failed = run.results.filter { !$0.succeeded }.count
+            let succeeded = run.results.count - failed
+            summary = failed == 0 ? "已整理 \(succeeded) 项" : "已整理 \(succeeded) 项，\(failed) 项没有完成"
+            followRenamedRoot(selected, run.results)
+            phase = .review
+        }
+    }
+
+    private func record(_ result: Executor.UnitResult) {
+        results[result.id] = result
+        checked.remove(result.id)
+        if result.succeeded, let index = plans.firstIndex(where: { $0.id == result.id }) {
+            plans[index].status = .done
+        }
+    }
+
+    /// When the picked folder itself was renamed, keep pointing at it under its new name.
+    private func followRenamedRoot(_ executed: [UnitPlan], _ results: [Executor.UnitResult]) {
+        guard let plan = executed.first(where: \.unit.isScanRoot), let target = plan.targetPath,
+            results.first(where: { $0.id == plan.id })?.succeeded == true
+        else { return }
+        let folder = plan.unit.kind == .show ? target : PathUtil.parent(target)
+        root = URL(fileURLWithPath: folder, isDirectory: true)
+    }
+
+    func undoLastRun() {
+        guard let journal = lastJournal, phase != .executing else { return }
+        let store = store
+        Task {
+            let result = await Task.detached { Executor(store: store).undo(journal) }.value
+            lastJournal = nil
+            if !result.problems.isEmpty {
+                notice = Notice(title: "有些改动没有撤回", message: result.problems.joined(separator: "\n"))
+            }
+            if FileManager.default.fileExists(atPath: journal.root) {
+                open(URL(fileURLWithPath: journal.root))
+            } else {
+                close()
+            }
+            summary = "已撤销上一次整理"
+        }
+    }
+
+    // MARK: - Settings
+
+    var savedKey: String { tmdbKey ?? "" }
+
+    func saveKey(_ value: String) -> Bool {
+        let key = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Keychain.write(key, account: Self.keyAccount) else { return false }
+        tmdbKey = key.isEmpty ? nil : key
+        hasKey = tmdbKey != nil
+        retryFailed()
+        return true
+    }
+
+    /// Checks a key against TMDB without saving it.
+    func test(key: String) async -> String? {
+        do {
+            _ = try await TMDBClient(key: key).search("Inception", year: 2010, kind: .movie)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // MARK: - Display
+
+    /// Paths are shown relative to the folder that contains the picked one.
+    func display(_ path: String) -> String {
+        guard let root else { return path }
+        let base = PathUtil.parent(root.path)
+        return path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path
+    }
+}

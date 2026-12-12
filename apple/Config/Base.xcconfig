@@ -1,0 +1,7 @@
+// Signing. Ad-hoc by default so the project builds on any Mac.
+// For a stable identity (the keychain and folder permissions then survive rebuilds),
+// create Config/Local.xcconfig (git-ignored) with:
+//   CODE_SIGN_IDENTITY = Apple Development: Your Name (TEAMID)
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+#include? "Local.xcconfig"

@@ -1,0 +1,37 @@
+# Xcode project definition. Generate with `xcodegen` in this folder; the .xcodeproj is not committed.
+name: Sula
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+packages:
+  SulaKit:
+    path: SulaKit
+targets:
+  Sula:
+    type: application
+    platform: macOS
+    sources: [Sula]
+    dependencies:
+      - package: SulaKit
+    settings:
+      base:
+        PRODUCT_NAME: Sula
+        PRODUCT_BUNDLE_IDENTIFIER: app.wenworks.sula.native
+        MARKETING_VERSION: 2.0.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Config/Info.plist
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        INFOPLIST_KEY_CFBundleDisplayName: Sula
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSNetworkVolumesUsageDescription: Sula 需要读取你选择的网络共享文件夹，才能列出并整理其中的影视文件。
+        INFOPLIST_KEY_NSRemovableVolumesUsageDescription: Sula 需要读取你选择的外接磁盘文件夹，才能列出并整理其中的影视文件。
+        INFOPLIST_KEY_NSDownloadsFolderUsageDescription: Sula 需要读取你选择的文件夹，才能列出并整理其中的影视文件。
+        INFOPLIST_KEY_NSDesktopFolderUsageDescription: Sula 需要读取你选择的文件夹，才能列出并整理其中的影视文件。
+        INFOPLIST_KEY_NSDocumentsFolderUsageDescription: Sula 需要读取你选择的文件夹，才能列出并整理其中的影视文件。

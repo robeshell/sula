@@ -1,0 +1,142 @@
+import Foundation
+
+/// Splits a scanned tree into the things to organize: show folders, movie folders and
+/// loose movie files. Pure: works on the snapshot only.
+public enum Classifier {
+    /// - Parameter rootIsContainer: the picked folder holds several things (Downloads, a
+    ///   share root, the parent of a single dropped file), so it is never a unit itself.
+    public static func units(in root: DirNode, rootIsContainer: Bool = false) -> [MediaUnit] {
+        var out: [MediaUnit] = []
+        visit(root, depth: 0, isRoot: true, rootIsContainer: rootIsContainer, into: &out)
+        return out
+    }
+
+    private static func visit(_ node: DirNode, depth: Int, isRoot: Bool, rootIsContainer: Bool, into out: inout [MediaUnit]) {
+        let subdirs = node.dirs.filter { !isExtrasFolder($0.name) }
+        let videos = node.files.filter(isMainVideo)
+        let videoSubdirs = subdirs.filter(containsVideo)
+        let mayBeUnit = !(isRoot && rootIsContainer)
+
+        if mayBeUnit {
+            if videoSubdirs.contains(where: { seasonNumber(ofFolder: $0.name) != nil }) || looksLikeEpisodes(videos) {
+                out.append(showUnit(node, isRoot: isRoot))
+                return
+            }
+            if videos.count == 1, videoSubdirs.isEmpty {
+                out.append(movieUnit(node, video: videos[0], loose: false, isRoot: isRoot))
+                return
+            }
+        }
+        for video in videos {
+            out.append(movieUnit(node, video: video, loose: true, isRoot: false))
+        }
+        guard depth < 5 else { return }
+        for dir in videoSubdirs {
+            visit(dir, depth: depth + 1, isRoot: false, rootIsContainer: false, into: &out)
+        }
+    }
+
+    // MARK: - Units
+
+    private static func movieUnit(_ node: DirNode, video: FileEntry, loose: Bool, isRoot: Bool) -> MediaUnit {
+        let fromFile = FileNameParser.parseTitle(video.name)
+        var query = fromFile
+        if !loose {
+            let fromFolder = FileNameParser.parseTitle(node.name)
+            if !fromFolder.title.isEmpty, fromFolder.year != nil || fromFile.year == nil {
+                query = fromFolder
+            }
+        }
+        query.season = nil
+        query.episode = nil
+        return MediaUnit(
+            id: UUID(), kind: .movie, node: node, looseFile: loose ? video : nil,
+            videos: [VideoFile(dir: node.path, name: video.name)], query: query,
+            keepLayout: false, isScanRoot: isRoot)
+    }
+
+    private static func showUnit(_ node: DirNode, isRoot: Bool) -> MediaUnit {
+        let folder = FileNameParser.parseTitle(node.name)
+        var videos: [VideoFile] = []
+
+        func collect(_ dir: DirNode, season dirSeason: Int?) {
+            for file in dir.files where isMainVideo(file) {
+                let parsed = FileNameParser.parseEpisode(file.name)
+                let season = parsed.season ?? dirSeason ?? folder.season ?? (parsed.episode != nil ? 1 : nil)
+                videos.append(VideoFile(dir: dir.path, name: file.name, season: season, episode: parsed.episode))
+            }
+            for sub in dir.dirs where !isExtrasFolder(sub.name) {
+                collect(sub, season: seasonNumber(ofFolder: sub.name) ?? dirSeason)
+            }
+        }
+        collect(node, season: nil)
+
+        var query = ParsedName(title: folder.title, year: folder.year)
+        if query.title.isEmpty, let first = videos.first {
+            let parsed = FileNameParser.parseEpisode(first.name)
+            query = ParsedName(title: parsed.title, year: parsed.year)
+        }
+        let keepLayout = rxKeptSeasonFolder.isMatch(node.name) && !node.name.contains(".") && !node.name.contains("[")
+        return MediaUnit(
+            id: UUID(), kind: .show, node: node, looseFile: nil, videos: videos, query: query,
+            keepLayout: keepLayout, isScanRoot: isRoot)
+    }
+
+    // MARK: - Rules
+
+    static func isVideo(_ name: String) -> Bool {
+        FileNameParser.videoExtensions.contains(PathUtil.splitExtension(name).ext.lowercased())
+    }
+
+    static func isMainVideo(_ file: FileEntry) -> Bool {
+        guard isVideo(file.name) else { return false }
+        let isSample = file.name.lowercased().contains("sample") && file.size < 300 * 1024 * 1024
+        return !isSample
+    }
+
+    static func isExtrasFolder(_ name: String) -> Bool {
+        extrasFolders.contains(name.lowercased())
+    }
+
+    private static let extrasFolders: Set<String> = [
+        "extras", "extra", "featurettes", "sample", "samples", "trailers", "bonus", "behind the scenes",
+        "deleted scenes", "interviews", "scans", "cds", "sp", "sps", "bdmv", "certificate", "花絮", "特典",
+        "映像特典",
+    ]
+
+    /// `Season 1`, `S01`, `第一季` → the season; `Specials` → 0.
+    public static func seasonNumber(ofFolder name: String) -> Int? {
+        if name.lowercased() == "specials" { return 0 }
+        if let value = rxSeasonFolder.first(in: name)?.int(1) { return value }
+        if let text = rxCnSeasonFolder.first(in: name)?.group(1) {
+            return Int(text) ?? FileNameParser.chineseNumeral(text)
+        }
+        return nil
+    }
+
+    private static func containsVideo(_ node: DirNode) -> Bool {
+        node.files.contains(where: isMainVideo)
+            || node.dirs.contains { !isExtrasFolder($0.name) && containsVideo($0) }
+    }
+
+    /// A single file counts only with an explicit `S01E02`. Several files count when at
+    /// least half carry an episode number; bare trailing numbers (`Show 05`) are accepted
+    /// only without a year, so `Toy Story 2 (1999)` stays a movie.
+    private static func looksLikeEpisodes(_ videos: [FileEntry]) -> Bool {
+        if videos.isEmpty { return false }
+        if videos.count == 1 {
+            let parsed = FileNameParser.parseTitle(videos[0].name)
+            return parsed.season != nil && parsed.episode != nil
+        }
+        let numbered = videos.filter { file in
+            if FileNameParser.parseTitle(file.name).episode != nil { return true }
+            let loose = FileNameParser.parseEpisode(file.name)
+            return loose.episode != nil && loose.year == nil
+        }
+        return numbered.count >= 2 && numbered.count * 2 >= videos.count
+    }
+
+    private static let rxSeasonFolder = Rx(#"^(?:Season|S)\s*(\d{1,2})$"#, .caseInsensitive)
+    private static let rxCnSeasonFolder = Rx(#"^第\s*(\d{1,2}|[一二三四五六七八九十]+)\s*季$"#)
+    private static let rxKeptSeasonFolder = Rx(#"^.+?\s*第\s*(?:\d{1,2}|[一二三四五六七八九十]+)\s*季$"#)
+}

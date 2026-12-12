@@ -69,7 +69,8 @@ public struct TMDBClient: MetadataProvider {
             Candidate(
                 id: item.id, kind: kind, title: item.title ?? item.name ?? "",
                 originalTitle: item.original_title ?? item.original_name ?? "",
-                year: Self.year(item.release_date ?? item.first_air_date), overview: item.overview ?? "")
+                year: Self.year(item.release_date ?? item.first_air_date), overview: item.overview ?? "",
+                posterPath: item.poster_path)
         }
     }
 
@@ -90,8 +91,11 @@ public struct TMDBClient: MetadataProvider {
 
     public func episodes(showID: Int, season: Int) async throws -> [EpisodeInfo] {
         let raw: SeasonPayload = try await get("tv/\(showID)/season/\(season)", [])
+        let poster = Self.image(raw.poster_path)
         return (raw.episodes ?? []).map {
-            EpisodeInfo(season: season, episode: $0.episode_number, title: $0.name ?? "")
+            EpisodeInfo(
+                season: season, episode: $0.episode_number, title: $0.name ?? "",
+                stillURL: Self.image($0.still_path), seasonPosterURL: poster)
         }
     }
 
@@ -151,6 +155,7 @@ public struct TMDBClient: MetadataProvider {
         var release_date: String?
         var first_air_date: String?
         var overview: String?
+        var poster_path: String?
     }
 
     private struct Named: Decodable {
@@ -183,11 +188,13 @@ public struct TMDBClient: MetadataProvider {
     }
 
     private struct SeasonPayload: Decodable {
+        var poster_path: String?
         var episodes: [EpisodePayload]?
     }
 
     private struct EpisodePayload: Decodable {
         var episode_number: Int
         var name: String?
+        var still_path: String?
     }
 }

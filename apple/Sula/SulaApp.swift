@@ -9,8 +9,10 @@ struct SulaApp: App {
         Window("Sula", id: "main") {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 860, minHeight: 520)
+                .frame(minWidth: 900, minHeight: 560)
+                .preferredColorScheme(.dark)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 720)
         .commands {
             CommandGroup(replacing: .newItem) {

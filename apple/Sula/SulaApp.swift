@@ -39,16 +39,6 @@ private struct SulaCommands: Commands {
             .keyboardShortcut("o")
             .disabled(!model.canSwitchMode)
 
-            Menu("打开最近") {
-                ForEach(model.recentFolders, id: \.self) { urls in
-                    Button(recentTitle(urls)) { model.openFolder(urls) }
-                }
-                if !model.recentFolders.isEmpty { Divider() }
-                Button("清除菜单") { model.clearRecents() }
-                    .disabled(model.recentFolders.isEmpty)
-            }
-            .disabled(!model.canSwitchMode)
-
             Divider()
 
             Button("重新读取") { model.reload() }
@@ -101,14 +91,6 @@ private struct SulaCommands: Commands {
                 .disabled(!organizing || model.root == nil)
             Divider()
         }
-    }
-
-    /// The entry's name, with its parent folder's when another recent entry has the same name.
-    private func recentTitle(_ urls: [URL]) -> String {
-        let name = AppModel.title(of: urls)
-        let twins = model.recentFolders.filter { AppModel.title(of: $0) == name }.count
-        guard twins > 1, let first = urls.first else { return name }
-        return "\(name) — \(first.deletingLastPathComponent().lastPathComponent)"
     }
 }
 

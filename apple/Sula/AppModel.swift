@@ -44,10 +44,6 @@ final class AppModel {
     var isConfirmingUndo = false
     var isShowingCleanup = false
 
-    /// What was opened lately, newest first: each entry is the folders opened together.
-    /// Only their paths are kept, nothing about what is in them.
-    private(set) var recentFolders: [[URL]] = AppModel.loadRecents()
-
     /// Download leftovers found in the picked folder. Never selected for the user.
     private(set) var leftovers: [Leftover] = []
     private(set) var leftoverErrors: [String: String] = [:]
@@ -60,6 +56,10 @@ final class AppModel {
 
     /// Units the agent is being asked about right now.
     private(set) var advising: Set<UUID> = []
+    /// What organized folders say about themselves (their NFO and poster), read when one
+    /// is shown: often they are not looked up on TMDB, and when they are, this fills
+    /// in what the lookup lacks.
+    private(set) var localInfo: [UUID: LocalInfo] = [:]
     /// Which local agent gives suggestions; nil turns them off.
     var agent: CommandAdvisor.Agent? {
         didSet {
@@ -80,8 +80,20 @@ final class AppModel {
 
     static let shared = AppModel()
 
+    private static var isDemo: Bool {
+        #if DEBUG
+            DemoProvider.isEnabled
+        #else
+            false
+        #endif
+    }
+
     init() {
-        let key = Keychain.read(Self.keyAccount)
+        // Recent folders were dropped; take away the paths older versions kept.
+        UserDefaults.standard.removeObject(forKey: "recentFolders")
+        // The demo answers from canned titles: no need to ask the keychain, which asks the
+        // user again after every rebuild.
+        let key = Self.isDemo ? nil : Keychain.read(Self.keyAccount)
         tmdbKey = key
         hasKey = key != nil
         // agy unless the user picked another agent or turned suggestions off.
@@ -162,7 +174,6 @@ final class AppModel {
         let urls = Self.outermost(urls)
         guard !urls.isEmpty else { return }
         work?.cancel()
-        remember(urls)
         roots = urls
         plans = []
         checked = []
@@ -170,6 +181,7 @@ final class AppModel {
         selection = nil
         summary = nil
         keepApart = []
+        localInfo = [:]
         phase = .scanning
 
         leftovers = []
@@ -200,7 +212,6 @@ final class AppModel {
             guard !readable.isEmpty else {
                 roots = []
                 phase = .idle
-                forget(urls)
                 notice = Notice(title: "无法读取这个位置", message: failures.joined(separator: "\n"))
                 return
             }
@@ -512,7 +523,6 @@ final class AppModel {
             if !updated.contains(url) { updated.append(url) }
         }
         guard !updated.isEmpty, updated != roots else { return }
-        remember(updated, replacing: roots)
         roots = updated
     }
 
@@ -569,44 +579,14 @@ final class AppModel {
         }
     }
 
-    // MARK: - Recent folders
-
-    private static let recentsKey = "recentFolders"
-    private static let recentsLimit = 8
-
-    private static func loadRecents() -> [[URL]] {
-        (UserDefaults.standard.array(forKey: recentsKey) ?? []).compactMap { item in
-            // A plain path is an entry from before several folders could be opened together.
-            let paths = (item as? [String]) ?? (item as? String).map { [$0] } ?? []
-            let urls = paths.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
-            return urls.isEmpty ? nil : urls
-        }
-    }
-
-    private static func recentKey(_ urls: [URL]) -> [String] {
-        urls.map { $0.standardizedFileURL.path }
-    }
-
-    private func remember(_ urls: [URL], replacing old: [URL]? = nil) {
-        let drop = [Self.recentKey(urls)] + (old.map { [Self.recentKey($0)] } ?? [])
-        let kept = recentFolders.filter { !drop.contains(Self.recentKey($0)) }
-        saveRecents(Array(([urls] + kept).prefix(Self.recentsLimit)))
-    }
-
-    private func forget(_ urls: [URL]) {
-        saveRecents(recentFolders.filter { Self.recentKey($0) != Self.recentKey(urls) })
-    }
-
-    func clearRecents() {
-        saveRecents([])
-    }
-
-    private func saveRecents(_ entries: [[URL]]) {
-        recentFolders = entries
-        UserDefaults.standard.set(entries.map { $0.map(\.path) }, forKey: Self.recentsKey)
-    }
-
     // MARK: - On disk
+
+    func loadLocalInfo(for plan: UnitPlan) async {
+        guard plan.status == .done, localInfo[plan.id] == nil else { return }
+        let unit = plan.unit
+        guard let info = await Task.detached(operation: { LocalInfoReader.read(unit) }).value else { return }
+        localInfo[plan.id] = info
+    }
 
     /// Where a unit's videos are now: once its plan has run, they are wherever the moves put them.
     func videos(of plan: UnitPlan) -> [URL] {

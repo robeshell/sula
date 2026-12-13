@@ -9,6 +9,7 @@ struct InspectorView: View {
     @State private var searching = false
     /// False for a moment after the selection changes, so the change cards fan out of the folder.
     @State private var fanned = true
+    @State private var overviewOpen = false
 
     var body: some View {
         Group {
@@ -16,6 +17,7 @@ struct InspectorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         hero(plan)
+                        overviewSection(plan)
                         matchSection(plan)
                         sourcesSection(plan)
                         changesSection(plan)
@@ -25,8 +27,10 @@ struct InspectorView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollIndicators(.never)
+                .task(id: "\(plan.id) \(plan.status == .done)") { await model.loadLocalInfo(for: plan) }
                 .onChange(of: plan.id, initial: true) {
                     query = plan.unit.query.title
+                    overviewOpen = false
                     fanned = false
                     withAnimation(.spring(duration: 0.5, bounce: 0.3)) { fanned = true }
                 }
@@ -48,13 +52,15 @@ struct InspectorView: View {
 
     private func hero(_ plan: UnitPlan) -> some View {
         let color = Skin.color(for: plan.status, result: model.results[plan.id])
+        let local = localInfo(plan)
+        let poster = plan.match?.posterURL(width: 342) ?? local?.poster.map { URL(fileURLWithPath: $0) }
         return HStack(alignment: .top, spacing: 16) {
             ZStack {
                 // The poster's own colours, spilled behind it.
-                PosterTile(url: plan.match?.posterURL(width: 342), kind: plan.unit.kind, width: 96)
+                PosterTile(url: poster, kind: plan.unit.kind, width: 96)
                     .blur(radius: 22)
                     .opacity(0.7)
-                PosterTile(url: plan.match?.posterURL(width: 342), kind: plan.unit.kind, width: 96)
+                PosterTile(url: poster, kind: plan.unit.kind, width: 96)
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 7) {
@@ -74,8 +80,41 @@ struct InspectorView: View {
                     HStack(spacing: 6) {
                         if let year = match.year { tag(String(year)) }
                         tag("TMDB \(match.id)")
+                        if let rating = local?.rating, rating > 0 { tag(String(format: "★ %.1f", rating)) }
                     }
                     .padding(.top, 2)
+                    count(plan)
+                } else if let local, !local.title.isEmpty {
+                    Text(local.title)
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                    if !local.originalTitle.isEmpty, local.originalTitle != local.title {
+                        Text(local.originalTitle).font(.system(size: 12.5)).foregroundStyle(Skin.soft).lineLimit(2)
+                    }
+                    HStack(spacing: 6) {
+                        if let year = local.year { tag(String(year)) }
+                        if let id = local.tmdbID { tag("TMDB \(id)") }
+                        if let rating = local.rating, rating > 0 { tag(String(format: "★ %.1f", rating)) }
+                    }
+                    .padding(.top, 2)
+                    count(plan)
+                    Text("已经整理好，信息来自文件夹里的 NFO")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Skin.faint)
+                } else if plan.status == .done, !plan.unit.query.title.isEmpty {
+                    // Read as organized already, so it was never looked up: name it from the folder.
+                    Text(plan.unit.query.title)
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .lineLimit(3)
+                        .textSelection(.enabled)
+                    Text("已经整理好，没有再去 TMDB 查")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Skin.soft)
+                    if let year = plan.unit.query.year {
+                        HStack(spacing: 6) { tag(String(year)) }.padding(.top, 2)
+                    }
+                    count(plan)
                 } else {
                     Text(plan.status == .pending ? "还没有匹配" : "没有匹配到片名")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
@@ -86,6 +125,54 @@ struct InspectorView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The folder's own NFO and poster, when they are about the title the plan matched
+    /// (or nothing was looked up).
+    private func localInfo(_ plan: UnitPlan) -> LocalInfo? {
+        guard let info = model.localInfo[plan.id] else { return nil }
+        guard let match = plan.match, let id = info.tmdbID else { return info }
+        return id == match.id ? info : nil
+    }
+
+    /// `3 季 · 36 集 · 3 个特别篇`, counted from the show's files.
+    @ViewBuilder private func count(_ plan: UnitPlan) -> some View {
+        if plan.unit.kind == .show, let text = ShowCount(plan.unit.videos).text {
+            Text(text).font(.system(size: 12).monospacedDigit()).foregroundStyle(Skin.soft)
+        }
+    }
+
+    // MARK: - Overview
+
+    @ViewBuilder private func overviewSection(_ plan: UnitPlan) -> some View {
+        let local = localInfo(plan)
+        let text = (plan.match?.overview).flatMap { $0.isEmpty ? nil : $0 } ?? local?.plot ?? ""
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    heading("简介")
+                    if let genres = local?.genres, !genres.isEmpty {
+                        Text(genres.joined(separator: " / ")).font(.system(size: 11)).foregroundStyle(Skin.faint)
+                    }
+                    Spacer()
+                    if text.count > 90 {
+                        Button(overviewOpen ? "收起" : "展开") {
+                            withAnimation(.easeOut(duration: 0.2)) { overviewOpen.toggle() }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Skin.soft)
+                    }
+                }
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineSpacing(3)
+                    .lineLimit(overviewOpen ? nil : 3)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

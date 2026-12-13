@@ -315,12 +315,6 @@ private struct DropStage: View {
             .shadow(color: Skin.copper.opacity(0.6), radius: 18, x: 0, y: 6)
             .padding(.top, 8)
 
-            if !model.recentFolders.isEmpty, !isTargeted {
-                RecentFolders()
-                    .padding(.top, 10)
-                    .transition(.opacity)
-            }
-
             if !model.hasKey {
                 SettingsLink {
                     Label("还没有设置 TMDB 密钥", systemImage: "key.fill")
@@ -332,47 +326,6 @@ private struct DropStage: View {
         .onAppear {
             withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathing = true }
         }
-    }
-}
-
-/// The last few folders, one click from being read again.
-private struct RecentFolders: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        VStack(spacing: 7) {
-            Text("最近打开")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Skin.faint)
-            ForEach(model.recentFolders.prefix(4), id: \.self) { urls in
-                RecentLink(urls: urls)
-            }
-        }
-    }
-}
-
-/// A folder name as plain text that brightens under the pointer.
-private struct RecentLink: View {
-    @Environment(AppModel.self) private var model
-    let urls: [URL]
-    @State private var hovering = false
-
-    var body: some View {
-        Button {
-            model.openFolder(urls)
-        } label: {
-            Text(AppModel.title(of: urls))
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(hovering ? Color.white : Skin.soft)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: 300)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.15), value: hovering)
-        .help(urls.map(\.path).joined(separator: "\n"))
     }
 }
 

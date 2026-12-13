@@ -214,4 +214,15 @@ public struct UnitPlan: Identifiable, Sendable {
     public var isExecutable: Bool {
         (status == .ready || status == .uncertain) && !operations.isEmpty
     }
+
+    /// Where `path` is once this plan has run: every move of the item itself or of a
+    /// folder above it carries it along, in the order the moves run.
+    public func pathAfterRun(_ path: String) -> String {
+        operations.reduce(path) { current, operation in
+            guard case .move(let from, let to) = operation else { return current }
+            if current == from { return to }
+            if current.hasPrefix(from + "/") { return to + current.dropFirst(from.count) }
+            return current
+        }
+    }
 }

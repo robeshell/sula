@@ -49,6 +49,13 @@ private struct Folder: View {
             }
         }
         .onTapGesture { model.selection = plan.id }
+        .contextMenu {
+            Button("在 Finder 中显示", systemImage: "folder") { FinderBridge.reveal(model.location(of: plan)) }
+            Button("快速查看", systemImage: "eye") {
+                model.selection = plan.id
+                FinderBridge.toggleQuickLook(model.videos(of: plan))
+            }
+        }
         .animation(.spring(duration: 0.4, bounce: 0.25), value: hovering)
         .animation(.spring(duration: 0.35), value: lean)
         .animation(.spring(duration: 0.35), value: isSelected)

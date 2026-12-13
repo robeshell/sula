@@ -267,6 +267,21 @@ func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode
     }
 }
 
+@Suite struct PathAfterRunTests {
+    @Test func followsFileAndFolderMovesInOrder() {
+        let unit = Classifier.units(in: node("/lib", dirs: [node("/lib/Old.2020", files: ["Old.2020.mkv"])]))[0]
+        let plan = UnitPlan(unit: unit, status: .ready, operations: [
+            .move(from: "/lib/Old.2020/Old.2020.mkv", to: "/lib/Old.2020/新 (2020).mkv"),
+            .move(from: "/lib/Old.2020", to: "/lib/新 (2020)"),
+            .writeText(path: "/lib/新 (2020)/新 (2020).nfo", content: ""),
+        ])
+        #expect(plan.pathAfterRun("/lib/Old.2020/Old.2020.mkv") == "/lib/新 (2020)/新 (2020).mkv")
+        #expect(plan.pathAfterRun("/lib/Old.2020") == "/lib/新 (2020)")
+        // A sibling whose name only starts the same is not inside the moved folder.
+        #expect(plan.pathAfterRun("/lib/Old.2020x/a.mkv") == "/lib/Old.2020x/a.mkv")
+    }
+}
+
 private struct FakeAdvisor: Advisor {
     var advice: Advice
     func advise(_ request: AdviceRequest) async throws -> Advice { advice }

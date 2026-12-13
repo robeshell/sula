@@ -36,6 +36,14 @@ final class AppModel {
     var selection: UUID?
     var notice: Notice?
     var isPickingFolder = false
+    // What the window shows, kept here so the menu bar can ask for it too.
+    var showingInspector = true
+    var isConfirmingRun = false
+    var isConfirmingUndo = false
+    var isShowingCleanup = false
+
+    /// Folders opened lately, newest first. Only their paths are kept, nothing about what is in them.
+    private(set) var recentFolders: [URL] = AppModel.loadRecents()
 
     /// Download leftovers found in the picked folder. Never selected for the user.
     private(set) var leftovers: [Leftover] = []
@@ -119,11 +127,31 @@ final class AppModel {
         plans.filter { $0.status == .pending }.count
     }
 
+    var canRun: Bool { executableCount > 0 && phase == .review }
+    var canUndo: Bool { lastJournal != nil && phase != .executing && !batch.isRunning }
+    var canCleanUp: Bool { !leftovers.isEmpty && phase == .review }
+    var canSwitchMode: Bool { phase != .executing && !batch.isRunning }
+
     // MARK: - Scan and match
+
+    /// A folder the user asked for, from the menu, the Dock or a drop: shows it in
+    /// the organize view whichever view was showing.
+    func openFolder(_ url: URL) {
+        guard phase != .executing, !batch.isRunning else { return }
+        mode = .organize
+        open(url)
+    }
+
+    /// Reads the open folder again, for files that arrived or changed since.
+    func reload() {
+        guard let root, phase == .review else { return }
+        open(root)
+    }
 
     func open(_ url: URL) {
         guard phase != .executing else { return }
         work?.cancel()
+        remember(url)
         root = url
         plans = []
         checked = []
@@ -157,6 +185,7 @@ final class AppModel {
                 guard !Task.isCancelled else { return }
                 root = nil
                 phase = .idle
+                forget(url)
                 notice = Notice(title: "无法读取这个位置", message: error.localizedDescription)
             }
         }
@@ -350,7 +379,20 @@ final class AppModel {
             results.first(where: { $0.id == plan.id })?.succeeded == true
         else { return }
         let folder = plan.unit.kind == .show ? target : PathUtil.parent(target)
-        root = URL(fileURLWithPath: folder, isDirectory: true)
+        let renamed = URL(fileURLWithPath: folder, isDirectory: true)
+        remember(renamed, replacing: root)
+        root = renamed
+    }
+
+    /// Ticks every unit that is ready. Ones that need confirming stay as the user left them.
+    func checkAllReady() {
+        guard phase == .review else { return }
+        checked.formUnion(plans.filter { $0.status == .ready && $0.isExecutable }.map(\.id))
+    }
+
+    func uncheckAll() {
+        guard phase == .review else { return }
+        checked = []
     }
 
     func undoLastRun() {
@@ -396,6 +438,53 @@ final class AppModel {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    // MARK: - Recent folders
+
+    private static let recentsKey = "recentFolders"
+    private static let recentsLimit = 8
+
+    private static func loadRecents() -> [URL] {
+        (UserDefaults.standard.stringArray(forKey: recentsKey) ?? [])
+            .filter { FileManager.default.fileExists(atPath: $0) }
+            .map { URL(fileURLWithPath: $0) }
+    }
+
+    private func remember(_ url: URL, replacing old: URL? = nil) {
+        let drop = Set([url, old].compactMap { $0?.standardizedFileURL.path })
+        let kept = recentFolders.filter { !drop.contains($0.standardizedFileURL.path) }
+        saveRecents(Array(([url] + kept).prefix(Self.recentsLimit)))
+    }
+
+    private func forget(_ url: URL) {
+        saveRecents(recentFolders.filter { $0.standardizedFileURL.path != url.standardizedFileURL.path })
+    }
+
+    func clearRecents() {
+        saveRecents([])
+    }
+
+    private func saveRecents(_ folders: [URL]) {
+        recentFolders = folders
+        UserDefaults.standard.set(folders.map(\.path), forKey: Self.recentsKey)
+    }
+
+    // MARK: - On disk
+
+    /// Where a unit's videos are now: once its plan has run, they are wherever the moves put them.
+    func videos(of plan: UnitPlan) -> [URL] {
+        plan.unit.videos.map { URL(fileURLWithPath: currentPath($0.path, in: plan)) }
+    }
+
+    /// What Finder shows for a unit: the film's video, or the show's folder.
+    func location(of plan: UnitPlan) -> URL {
+        let path = plan.unit.kind == .movie ? plan.unit.videos.first?.path ?? plan.unit.path : plan.unit.node.path
+        return URL(fileURLWithPath: currentPath(path, in: plan))
+    }
+
+    private func currentPath(_ path: String, in plan: UnitPlan) -> String {
+        results[plan.id]?.succeeded == true ? plan.pathAfterRun(path) : path
     }
 
     // MARK: - Display

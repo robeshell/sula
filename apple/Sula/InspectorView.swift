@@ -136,11 +136,11 @@ struct InspectorView: View {
                 .buttonStyle(ChipButtonStyle(tint: Skin.amber))
             }
 
-            let others = plan.candidates.filter { $0.id != plan.match?.id }
+            let others = plan.candidates.filter { $0.id != plan.match?.id || $0.kind != plan.match?.kind }
             if !others.isEmpty {
                 heading("其他候选")
                 VStack(spacing: 6) {
-                    ForEach(others) { candidate in
+                    ForEach(others, id: \.self) { candidate in
                         Button {
                             model.choose(candidate, for: plan.id)
                         } label: {
@@ -154,6 +154,7 @@ struct InspectorView: View {
                                     }
                                 }
                                 Spacer(minLength: 0)
+                                if candidate.kind != plan.unit.kind { tag(candidate.kind == .show ? "剧集" : "电影") }
                                 Image(systemName: "arrow.left.arrow.right").font(.system(size: 10, weight: .bold)).foregroundStyle(Skin.faint)
                             }
                             .padding(8)

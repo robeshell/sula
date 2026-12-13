@@ -88,14 +88,30 @@ public enum FileNameParser {
 
     // MARK: - Entry
 
+    /// `全142集`, `142集`, `1-40集`, `更新至12集` in a folder's name: how many episodes it
+    /// holds. Nil when the name has no such count.
+    public static func episodeCount(in name: String) -> Int? {
+        guard let m = rxEpisodeCount.first(in: name) else { return nil }
+        return m.int(2) ?? m.int(1)
+    }
+
     private static func parse(_ raw: String, trailingEpisode: Bool) -> ParsedName {
+        var parsed = parseName(raw, trailingEpisode: trailingEpisode)
+        // In a folder's name `142集` counts the episodes; it is not part of the title.
+        if !trailingEpisode, let m = rxEpisodeCount.first(in: parsed.title), m.range.lowerBound > parsed.title.startIndex {
+            parsed.title = cleanTitle(String(parsed.title[..<m.range.lowerBound]))
+        }
+        return parsed
+    }
+
+    private static func parseName(_ raw: String, trailingEpisode: Bool) -> ParsedName {
         var name = dropExtension(raw)
         name = rxSiteBracket.replacing(in: name, with: " ").trimmed
         // `SP01`, `OVA 2`, `OAD3`: an extra episode, filed under season 0 as TMDB does.
         if trailingEpisode, let m = rxSpecialEp.first(in: name), let number = m.int(1) {
             var rest = name
             rest.replaceSubrange(m.range, with: " ")
-            var parsed = parse(rest, trailingEpisode: false)
+            var parsed = parseName(rest, trailingEpisode: false)
             parsed.title = parsed.title.trimmingCharacters(in: CharacterSet(charactersIn: " -–_."))
             parsed.season = 0
             parsed.episode = number
@@ -231,7 +247,8 @@ public enum FileNameParser {
                 season = Int(text) ?? chineseNumeral(text)
                 markers.append(m.range)
             }
-            if let m = rxCnEp.first(in: s) ?? rxEp.first(in: s) {
+            // A file's `12集` is its episode; a folder's is a count, handled in `parse`.
+            if let m = rxCnEp.first(in: s) ?? rxEp.first(in: s) ?? (trailingEpisode ? rxBareCnEp.first(in: s) : nil) {
                 episode = m.int(1)
                 markers.append(m.range)
             }
@@ -352,6 +369,9 @@ public enum FileNameParser {
     private static let rxTrailRound = Rx(#"\s*[(（]([^()（）]*)[)）]$"#)
     private static let rxAnimeDashEp = Rx(#"\s[-–]\s(\d{1,3})(?:v\d{1,2})?$"#, .caseInsensitive)
     private static let rxCnEp = Rx(#"第\s*(\d{1,3})\s*[話话集]"#)
+    private static let rxBareCnEp = Rx(#"(?<![\d第全至\-~～])(\d{1,4})\s*[話话集](?![数])"#)
+    private static let rxEpisodeCount = Rx(
+        #"(?:全|共|更新至|更至|连载至)?\s*(?<![\d第])(?:(\d{1,4})\s*[-~～]\s*)?(\d{1,4})\s*[話话集]\s*(?:全|完结)?"#)
     private static let rxTrailEp = Rx(#"\s(\d{1,3})$"#)
     private static let rxBracketEp = Rx(#"^(?:EP?)?(\d{1,3})(?:v\d)?(?:\s*END)?$"#, .caseInsensitive)
     private static let rxTitleYear = Rx(#"\s*[(（]((?:19|20)\d{2})[)）]$"#)

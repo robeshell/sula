@@ -309,6 +309,14 @@ final class AppModel {
                 if let path = ids[result.id], let error = result.error { errors[path] = error }
             }
             let moved = chosen.count - errors.count
+            let shelved = run.results.filter { ids[$0.id] != nil && $0.succeeded && !$0.warnings.isEmpty }.count
+            let removedFolders = run.journal.entries.filter { $0.kind == .removedDirectory }.count
+            var told: [String] = []
+            if moved > shelved { told.append("已把 \(moved - shelved) 个文件移到废纸篓") }
+            if shelved > 0 { told.append("\(shelved) 个所在的盘没有废纸篓，放进了盘上的「\(Executor.shelfName)」") }
+            if removedFolders > 0 { told.append("删掉了空下来的 \(removedFolders) 个文件夹") }
+            if !errors.isEmpty { told.append("\(errors.count) 个没有动") }
+            let message = told.joined(separator: "，")
             leftovers.removeAll { leftoverChecked.contains($0.path) && errors[$0.path] == nil }
             leftoverChecked = Set(errors.keys)
             leftoverErrors = errors
@@ -318,11 +326,11 @@ final class AppModel {
                 let remaining = roots.filter { FileManager.default.fileExists(atPath: $0.path) }
                 guard !remaining.isEmpty else {
                     close()
-                    summary = "已把 \(moved) 个文件移到废纸篓"
+                    summary = message
                     return
                 }
                 open(remaining)
-                summary = errors.isEmpty ? "已把 \(moved) 个文件移到废纸篓" : "\(moved) 个移到了废纸篓，\(errors.count) 个没有动"
+                summary = message
                 leftoverChecked = Set(errors.keys)
                 leftoverErrors = errors
             }

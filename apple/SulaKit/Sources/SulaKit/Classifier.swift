@@ -18,7 +18,7 @@ public enum Classifier {
         let mayBeUnit = !(isRoot && rootIsContainer)
 
         if mayBeUnit {
-            if videoSubdirs.contains(where: { seasonNumber(ofFolder: $0.name) != nil }) || looksLikeEpisodes(videos) {
+            if videoSubdirs.contains(where: isSeasonFolder) || looksLikeEpisodes(videos) {
                 out.append(showUnit(node, isRoot: isRoot))
                 return
             }
@@ -76,8 +76,12 @@ public enum Classifier {
             keepLayout: false, isScanRoot: isRoot)
     }
 
-    private static func showUnit(_ node: DirNode, isRoot: Bool) -> MediaUnit {
-        let folder = FileNameParser.parseTitle(node.name)
+    static func showUnit(_ node: DirNode, isRoot: Bool) -> MediaUnit {
+        var folder = FileNameParser.parseTitle(node.name)
+        if folder.season == nil, let suffix = FileNameParser.showSeasonSuffix(folder.title) {
+            folder.title = suffix.base
+            folder.season = suffix.season
+        }
         var videos: [VideoFile] = []
 
         func collect(_ dir: DirNode, season dirSeason: Int?) {
@@ -86,7 +90,8 @@ public enum Classifier {
                 let season = parsed.season ?? dirSeason ?? folder.season ?? (parsed.episode != nil ? 1 : nil)
                 videos.append(VideoFile(dir: dir.path, name: file.name, season: season, episode: parsed.episode))
             }
-            for sub in dir.dirs where !isExtrasFolder(sub.name) {
+            // Inside a show, `SP` and `OVA` folders hold specials, not extras.
+            for sub in dir.dirs where !isExtrasFolder(sub.name) || isSpecialsFolder(sub.name) {
                 collect(sub, season: seasonNumber(ofFolder: sub.name) ?? dirSeason)
             }
         }
@@ -125,14 +130,29 @@ public enum Classifier {
         "映像特典",
     ]
 
-    /// `Season 1`, `S01`, `第一季` → the season; `Specials` → 0.
+    /// `Season 1`, `S01`, `第一季` → the season; `Specials`, `SP`, `OVA`, `特别篇` → 0.
     public static func seasonNumber(ofFolder name: String) -> Int? {
-        if name.lowercased() == "specials" { return 0 }
+        if isSpecialsFolder(name) { return 0 }
         if let value = rxSeasonFolder.first(in: name)?.int(1) { return value }
         if let text = rxCnSeasonFolder.first(in: name)?.group(1) {
             return Int(text) ?? FileNameParser.chineseNumeral(text)
         }
         return nil
+    }
+
+    static func isSpecialsFolder(_ name: String) -> Bool {
+        specialsFolders.contains(name.lowercased())
+    }
+
+    private static let specialsFolders: Set<String> = [
+        "specials", "special", "sp", "sps", "ova", "ovas", "oad", "oads", "特别篇", "番外", "番外篇",
+    ]
+
+    /// A subfolder that makes its parent a show. Specials alone do not: a film's folder
+    /// often has an `SP` or `OVA` folder beside it.
+    private static func isSeasonFolder(_ node: DirNode) -> Bool {
+        guard let season = seasonNumber(ofFolder: node.name) else { return false }
+        return season > 0 || node.name.lowercased() == "specials"
     }
 
     private static func containsVideo(_ node: DirNode) -> Bool {

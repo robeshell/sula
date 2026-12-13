@@ -75,7 +75,7 @@ private struct Folder: View {
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 6) {
                     Jewel(color: color, pulsing: plan.status == .pending && model.hasKey, size: 8)
-                    Text(plan.unit.kind == .movie ? "电影" : "剧集")
+                    Text(plan.unit.kind == .movie ? "电影" : plan.mergedFrom.isEmpty ? "剧集" : "剧集 · 合并")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(.white.opacity(0.85))
                 }
@@ -164,6 +164,9 @@ private struct Folder: View {
     private var secondaryLine: String {
         if let error = result?.error { return error }
         if model.advising.contains(plan.id) { return "agent 正在看…" }
+        if !plan.mergedFrom.isEmpty, plan.status == .uncertain {
+            return plan.mergedFrom.count > 1 ? "\(plan.mergedFrom.count) 个文件夹合成一个，点开确认" : "补进已有的剧集文件夹，点开确认"
+        }
         switch plan.status {
         case .conflict(let message), .failed(let message): return message
         case .uncertain where plan.advice?.pickedMatch == true: return "agent 建议这一部，点开确认"

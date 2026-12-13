@@ -26,7 +26,9 @@ final class AppModel {
     var mode = Mode.organize
     let batch = BatchModel()
     private(set) var phase: Phase = .idle
-    private(set) var root: URL?
+    /// The folders being organized: one, or several opened together.
+    private(set) var roots: [URL] = []
+    var root: URL? { roots.first }
     private(set) var plans: [UnitPlan] = []
     private(set) var results: [UUID: Executor.UnitResult] = [:]
     private(set) var lastJournal: Journal?
@@ -42,15 +44,19 @@ final class AppModel {
     var isConfirmingUndo = false
     var isShowingCleanup = false
 
-    /// Folders opened lately, newest first. Only their paths are kept, nothing about what is in them.
-    private(set) var recentFolders: [URL] = AppModel.loadRecents()
+    /// What was opened lately, newest first: each entry is the folders opened together.
+    /// Only their paths are kept, nothing about what is in them.
+    private(set) var recentFolders: [[URL]] = AppModel.loadRecents()
 
     /// Download leftovers found in the picked folder. Never selected for the user.
     private(set) var leftovers: [Leftover] = []
     private(set) var leftoverErrors: [String: String] = [:]
     var leftoverChecked: Set<String> = []
     private(set) var isCleaning = false
-    private var rootIsContainer = false
+    /// Opened folders that hold several things (Downloads, a share root, a single file's folder).
+    private var containerRoots: Set<String> = []
+    /// Merged plans the user split apart: their folders are not merged again until read anew.
+    private var keepApart: Set<UUID> = []
 
     /// Units the agent is being asked about right now.
     private(set) var advising: Set<UUID> = []
@@ -60,7 +66,10 @@ final class AppModel {
             UserDefaults.standard.set(agent?.rawValue ?? "off", forKey: "agent")
             guard phase == .review else { return }
             for index in plans.indices where plans[index].advice?.isError == true { plans[index].advice = nil }
-            Task { await askAgent() }
+            Task {
+                await askAgent()
+                await mergeShows()
+            }
         }
     }
 
@@ -136,28 +145,31 @@ final class AppModel {
 
     /// A folder the user asked for, from the menu, the Dock or a drop: shows it in
     /// the organize view whichever view was showing.
-    func openFolder(_ url: URL) {
-        guard phase != .executing, !batch.isRunning else { return }
+    func openFolder(_ urls: [URL]) {
+        guard phase != .executing, !batch.isRunning, !urls.isEmpty else { return }
         mode = .organize
-        open(url)
+        open(urls)
     }
 
-    /// Reads the open folder again, for files that arrived or changed since.
+    /// Reads the open folders again, for files that arrived or changed since.
     func reload() {
-        guard let root, phase == .review else { return }
-        open(root)
+        guard !roots.isEmpty, phase == .review else { return }
+        open(roots)
     }
 
-    func open(_ url: URL) {
+    func open(_ urls: [URL]) {
         guard phase != .executing else { return }
+        let urls = Self.outermost(urls)
+        guard !urls.isEmpty else { return }
         work?.cancel()
-        remember(url)
-        root = url
+        remember(urls)
+        roots = urls
         plans = []
         checked = []
         results = [:]
         selection = nil
         summary = nil
+        keepApart = []
         phase = .scanning
 
         leftovers = []
@@ -165,36 +177,78 @@ final class AppModel {
         leftoverErrors = [:]
 
         work = Task {
-            do {
-                let (units, junk, container) = try await Task.detached(priority: .userInitiated) {
-                    let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                    let tree = try Scanner.scan(url)
-                    let container = !isFolder || Scanner.isSharedLocation(url.path)
-                    return (
-                        Classifier.units(in: tree, rootIsContainer: container),
-                        Cleanup.leftovers(in: tree, rootIsContainer: container), container
-                    )
-                }.value
-                guard !Task.isCancelled else { return }
-                rootIsContainer = container
-                leftovers = junk
-                plans = units.map(Organizer.initialPlan)
-                phase = .review
-                await resolvePending()
-            } catch {
-                guard !Task.isCancelled else { return }
-                root = nil
-                phase = .idle
-                forget(url)
-                notice = Notice(title: "无法读取这个位置", message: error.localizedDescription)
+            let outcomes = await Task.detached(priority: .userInitiated) {
+                urls.map { url in Result { try Self.read(url) } }
+            }.value
+            guard !Task.isCancelled else { return }
+            var units: [MediaUnit] = []
+            var junk: [Leftover] = []
+            var readable: [URL] = []
+            var containers = Set<String>()
+            var failures: [String] = []
+            for (url, outcome) in zip(urls, outcomes) {
+                switch outcome {
+                case .success(let found):
+                    readable.append(url)
+                    units += found.units
+                    junk += found.leftovers
+                    if found.isContainer { containers.insert(url.path) }
+                case .failure(let error):
+                    failures.append(error.localizedDescription)
+                }
             }
+            guard !readable.isEmpty else {
+                roots = []
+                phase = .idle
+                forget(urls)
+                notice = Notice(title: "无法读取这个位置", message: failures.joined(separator: "\n"))
+                return
+            }
+            if !failures.isEmpty {
+                notice = Notice(title: "有些位置没有读到", message: failures.joined(separator: "\n"))
+            }
+            roots = readable
+            containerRoots = containers
+            leftovers = junk
+            plans = units.map(Organizer.initialPlan)
+            phase = .review
+            await resolvePending()
         }
+    }
+
+    /// One opened folder or file: the things to organize in it and its download leftovers.
+    nonisolated private static func read(_ url: URL) throws -> (units: [MediaUnit], leftovers: [Leftover], isContainer: Bool) {
+        let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let tree = try Scanner.scan(url)
+        let container = !isFolder || Scanner.isSharedLocation(url.path)
+        return (
+            Classifier.units(in: tree, rootIsContainer: container),
+            Cleanup.leftovers(in: tree, rootIsContainer: container), container
+        )
+    }
+
+    /// Drops repeats and anything inside another of the list, so each file is read once.
+    nonisolated static func outermost(_ urls: [URL]) -> [URL] {
+        let paths = urls.map { $0.standardizedFileURL.path }
+        var out: [URL] = []
+        var seen = Set<String>()
+        for (url, path) in zip(urls, paths) {
+            if paths.contains(where: { $0 != path && path.hasPrefix($0 + "/") }) { continue }
+            if seen.insert(path).inserted { out.append(url) }
+        }
+        return out
+    }
+
+    /// How a set of opened folders is named: the folder, or the first and how many.
+    static func title(of urls: [URL]) -> String {
+        guard let first = urls.first else { return "Sula" }
+        return urls.count == 1 ? first.lastPathComponent : "\(first.lastPathComponent) 等 \(urls.count) 个"
     }
 
     func close() {
         guard phase != .executing else { return }
         work?.cancel()
-        root = nil
+        roots = []
         plans = []
         checked = []
         results = [:]
@@ -211,12 +265,15 @@ final class AppModel {
     /// Reads the folder again for leftovers: organizing renames folders, so the list
     /// from the first scan no longer points at the right places.
     private func refreshLeftovers() async {
-        guard let root else { return }
-        let container = rootIsContainer
+        guard !roots.isEmpty else { return }
+        let roots = roots
+        let containers = containerRoots
         let found = await Task.detached {
-            (try? Scanner.scan(root)).map { Cleanup.leftovers(in: $0, rootIsContainer: container) }
+            roots.flatMap { root in
+                (try? Scanner.scan(root)).map { Cleanup.leftovers(in: $0, rootIsContainer: containers.contains(root.path)) } ?? []
+            }
         }.value
-        guard let found, self.root == root else { return }
+        guard self.roots == roots else { return }
         leftovers = found
         leftoverChecked.formIntersection(found.map(\.path))
         leftoverErrors = [:]
@@ -225,6 +282,7 @@ final class AppModel {
     /// Moves the ticked leftovers to the Trash. Its own run in the journal, so it can be undone.
     func cleanUp() {
         guard let root, phase == .review, !isCleaning else { return }
+        let others = roots.dropFirst().map(\.path)
         let chosen = leftovers.filter { leftoverChecked.contains($0.path) }
         guard !chosen.isEmpty else { return }
         isCleaning = true
@@ -232,7 +290,7 @@ final class AppModel {
         Task {
             let ids = Dictionary(uniqueKeysWithValues: chosen.map { (UUID(), $0.path) })
             let steps = ids.map { Executor.Step(id: $0.key, operations: [.trash($0.value)]) }
-            let run = await Executor(store: store).run(steps: steps, root: root.path)
+            let run = await Executor(store: store).run(steps: steps, root: root.path, otherRoots: others)
             if !run.journal.entries.isEmpty { lastJournal = run.journal }
             var errors: [String: String] = [:]
             for result in run.results {
@@ -245,7 +303,7 @@ final class AppModel {
             isCleaning = false
             if moved > 0 {
                 // Plans were made from the old listing; read the folder again so none refers to a removed file.
-                open(root)
+                open(roots)
                 summary = errors.isEmpty ? "已把 \(moved) 个文件移到废纸篓" : "\(moved) 个移到了废纸篓，\(errors.count) 个没有动"
                 leftoverChecked = Set(errors.keys)
                 leftoverErrors = errors
@@ -273,6 +331,44 @@ final class AppModel {
             }
         }
         await askAgent()
+        await mergeShows()
+    }
+
+    /// Shows that turned out to be one title spread over several folders become one plan
+    /// each. Never ticked: merging moves files between folders, so the user confirms it.
+    private func mergeShows() async {
+        guard let organizer, phase == .review else { return }
+        for group in organizer.mergeGroups(plans, keepApart: keepApart) {
+            guard let merged = await organizer.merge(group) else { continue }
+            // Merge only what is still as it was: the user may have picked another title meanwhile.
+            let ids = group.map(\.id)
+            let unchanged = group.allSatisfy { member in
+                plans.first { $0.id == member.id }.map { $0.match?.id == member.match?.id } ?? false
+            }
+            guard phase == .review, unchanged else { continue }
+            let index = plans.firstIndex { ids.contains($0.id) } ?? plans.endIndex
+            let wasSelected = selection.map(ids.contains) ?? false
+            plans.removeAll { ids.contains($0.id) }
+            plans.insert(merged, at: min(index, plans.endIndex))
+            checked.subtract(ids)
+            if wasSelected { selection = merged.id }
+            Organizer.flagDuplicateTargets(&plans)
+        }
+    }
+
+    /// Takes a merged plan apart again, one plan per folder as before.
+    func split(_ id: UUID) {
+        guard phase == .review, let index = plans.firstIndex(where: { $0.id == id }), !plans[index].mergedFrom.isEmpty
+        else { return }
+        let parts = plans[index].mergedFrom
+        keepApart.formUnion(parts.map(\.id))
+        plans.replaceSubrange(index...index, with: parts)
+        checked.remove(id)
+        selection = parts.first?.id
+        Organizer.flagDuplicateTargets(&plans)
+        for part in parts where plans.first(where: { $0.id == part.id })?.status == .ready {
+            checked.insert(part.id)
+        }
     }
 
     /// Hands what the rules could not settle to the agent, two at a time. Its answer
@@ -324,7 +420,10 @@ final class AppModel {
     func choose(_ candidate: Candidate, for id: UUID) {
         guard let organizer, let plan = plans.first(where: { $0.id == id }) else { return }
         Task {
-            apply(await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates))
+            var chosen = await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates)
+            chosen.mergedFrom = plan.mergedFrom
+            apply(chosen)
+            await mergeShows()
         }
     }
 
@@ -345,6 +444,7 @@ final class AppModel {
 
     func execute() {
         guard let root, phase == .review else { return }
+        let others = roots.dropFirst().map(\.path)
         let selected = plans.filter { checked.contains($0.id) && $0.isExecutable }
         guard !selected.isEmpty else { return }
         phase = .executing
@@ -352,14 +452,14 @@ final class AppModel {
         let store = store
 
         Task {
-            let run = await Executor(store: store).run(selected, root: root.path) { [weak self] result in
+            let run = await Executor(store: store).run(selected, root: root.path, otherRoots: others) { [weak self] result in
                 await self?.record(result)
             }
             if !run.journal.entries.isEmpty { lastJournal = run.journal }
             let failed = run.results.filter { !$0.succeeded }.count
             let succeeded = run.results.count - failed
             summary = failed == 0 ? "已整理 \(succeeded) 项" : "已整理 \(succeeded) 项，\(failed) 项没有完成"
-            followRenamedRoot(selected, run.results)
+            followRenamedRoots(selected, run.results)
             phase = .review
             await refreshLeftovers()
         }
@@ -373,15 +473,21 @@ final class AppModel {
         }
     }
 
-    /// When the picked folder itself was renamed, keep pointing at it under its new name.
-    private func followRenamedRoot(_ executed: [UnitPlan], _ results: [Executor.UnitResult]) {
-        guard let plan = executed.first(where: \.unit.isScanRoot), let target = plan.targetPath,
-            results.first(where: { $0.id == plan.id })?.succeeded == true
-        else { return }
-        let folder = plan.unit.kind == .show ? target : PathUtil.parent(target)
-        let renamed = URL(fileURLWithPath: folder, isDirectory: true)
-        remember(renamed, replacing: root)
-        root = renamed
+    /// Keeps pointing at the opened folders after a run: a renamed one under its new
+    /// name, one a merge emptied and removed not at all.
+    private func followRenamedRoots(_ executed: [UnitPlan], _ results: [Executor.UnitResult]) {
+        let ran = executed.filter { plan in results.first { $0.id == plan.id }?.succeeded == true }
+        var updated: [URL] = []
+        for root in roots {
+            let path = ran.reduce(root.path) { path, plan in plan.pathAfterRun(path) }
+            guard FileManager.default.fileExists(atPath: path) else { continue }
+            if containerRoots.contains(root.path) { containerRoots.insert(path) }
+            let url = URL(fileURLWithPath: path)
+            if !updated.contains(url) { updated.append(url) }
+        }
+        guard !updated.isEmpty, updated != roots else { return }
+        remember(updated, replacing: roots)
+        roots = updated
     }
 
     /// Ticks every unit that is ready. Ones that need confirming stay as the user left them.
@@ -406,12 +512,9 @@ final class AppModel {
             }
             batch.reverted(journal)
             // Re-read the organize list only when it is showing something.
-            if root != nil {
-                if FileManager.default.fileExists(atPath: journal.root) {
-                    open(URL(fileURLWithPath: journal.root))
-                } else {
-                    close()
-                }
+            if !roots.isEmpty {
+                let back = journal.roots.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+                if back.isEmpty { close() } else { open(back) }
                 summary = "已撤销上一次整理"
             }
         }
@@ -445,29 +548,36 @@ final class AppModel {
     private static let recentsKey = "recentFolders"
     private static let recentsLimit = 8
 
-    private static func loadRecents() -> [URL] {
-        (UserDefaults.standard.stringArray(forKey: recentsKey) ?? [])
-            .filter { FileManager.default.fileExists(atPath: $0) }
-            .map { URL(fileURLWithPath: $0) }
+    private static func loadRecents() -> [[URL]] {
+        (UserDefaults.standard.array(forKey: recentsKey) ?? []).compactMap { item in
+            // A plain path is an entry from before several folders could be opened together.
+            let paths = (item as? [String]) ?? (item as? String).map { [$0] } ?? []
+            let urls = paths.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+            return urls.isEmpty ? nil : urls
+        }
     }
 
-    private func remember(_ url: URL, replacing old: URL? = nil) {
-        let drop = Set([url, old].compactMap { $0?.standardizedFileURL.path })
-        let kept = recentFolders.filter { !drop.contains($0.standardizedFileURL.path) }
-        saveRecents(Array(([url] + kept).prefix(Self.recentsLimit)))
+    private static func recentKey(_ urls: [URL]) -> [String] {
+        urls.map { $0.standardizedFileURL.path }
     }
 
-    private func forget(_ url: URL) {
-        saveRecents(recentFolders.filter { $0.standardizedFileURL.path != url.standardizedFileURL.path })
+    private func remember(_ urls: [URL], replacing old: [URL]? = nil) {
+        let drop = [Self.recentKey(urls)] + (old.map { [Self.recentKey($0)] } ?? [])
+        let kept = recentFolders.filter { !drop.contains(Self.recentKey($0)) }
+        saveRecents(Array(([urls] + kept).prefix(Self.recentsLimit)))
+    }
+
+    private func forget(_ urls: [URL]) {
+        saveRecents(recentFolders.filter { Self.recentKey($0) != Self.recentKey(urls) })
     }
 
     func clearRecents() {
         saveRecents([])
     }
 
-    private func saveRecents(_ folders: [URL]) {
-        recentFolders = folders
-        UserDefaults.standard.set(folders.map(\.path), forKey: Self.recentsKey)
+    private func saveRecents(_ entries: [[URL]]) {
+        recentFolders = entries
+        UserDefaults.standard.set(entries.map { $0.map(\.path) }, forKey: Self.recentsKey)
     }
 
     // MARK: - On disk
@@ -491,7 +601,8 @@ final class AppModel {
 
     /// Paths are shown relative to the folder that contains the picked one.
     func display(_ path: String) -> String {
-        guard let root else { return path }
+        let owner = roots.first { path == $0.path || path.hasPrefix($0.path + "/") }
+        guard let root = owner ?? roots.first else { return path }
         let base = PathUtil.parent(root.path)
         return path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path
     }

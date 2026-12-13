@@ -46,6 +46,10 @@
     { "name": "[Group] Title - 07 (BD 1920x1080 AVC).mkv", "mode": "episode", "title": "Title", "episode": 7, "group": "Group" },
     { "name": "[Group] Title (TV) - 03.mkv", "mode": "episode", "title": "Title (TV)", "episode": 3, "group": "Group" },
     { "name": "[Group][Title][05][1080p].mkv", "mode": "episode", "title": "Title", "episode": 5, "group": "Group" },
-    { "name": "[Group]Show.Name.S01E02.1080p.mkv", "mode": "episode", "title": "Show Name", "season": 1, "episode": 2, "group": "Group" }
+    { "name": "[Group]Show.Name.S01E02.1080p.mkv", "mode": "episode", "title": "Show Name", "season": 1, "episode": 2, "group": "Group" },
+    { "name": "[Group] Title - SP01 [1080p].mkv", "mode": "episode", "title": "Title", "season": 0, "episode": 1, "group": "Group" },
+    { "name": "[Group][Title][OVA2][1080p].mkv", "mode": "episode", "title": "Title", "season": 0, "episode": 2, "group": "Group" },
+    { "name": "Show.Name.SP03.1080p.WEB-DL.mkv", "mode": "episode", "title": "Show Name", "season": 0, "episode": 3 },
+    { "name": "Spy.x.Family.S01E03.1080p.mkv", "mode": "episode", "title": "Spy x Family", "season": 1, "episode": 3 }
   ]
 }

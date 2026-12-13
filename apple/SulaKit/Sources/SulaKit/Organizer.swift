@@ -5,15 +5,27 @@ public struct Organizer: Sendable {
     private let provider: MetadataProvider
     private let advisor: Advisor?
     private let exists: @Sendable (String) -> Bool
+    private let scan: @Sendable (String) -> DirNode?
+    private let volume: @Sendable (String) -> String?
 
+    /// - Parameter scan: reads a folder outside the picked ones: an existing folder of a
+    ///   show that new episodes would join.
+    /// - Parameter volume: which disk a path is on; files are never moved between disks.
     public init(
         provider: MetadataProvider,
         advisor: Advisor? = nil,
-        exists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+        exists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        scan: @escaping @Sendable (String) -> DirNode? = { try? Scanner.scan(URL(fileURLWithPath: $0)) },
+        volume: @escaping @Sendable (String) -> String? = { path in
+            (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier
+                .map { "\($0)" }
+        }
     ) {
         self.provider = provider
         self.advisor = advisor
         self.exists = exists
+        self.scan = scan
+        self.volume = volume
     }
 
     /// The plan for a unit before any lookup: finished units are settled without the network.
@@ -66,19 +78,13 @@ public struct Organizer: Sendable {
             let details = try await provider.details(id: best.id, kind: unit.kind)
             var notes: [String] = []
             var episodes: [EpisodeInfo] = []
+            var seasonsMissing = false
             if unit.kind == .show {
-                let seasons = Set(unit.videos.compactMap { $0.episode == nil ? nil : $0.season }).sorted()
-                await withTaskGroup(of: (Int, [EpisodeInfo]?).self) { group in
-                    for season in seasons {
-                        group.addTask { (season, try? await provider.episodes(showID: best.id, season: season)) }
-                    }
-                    for await (season, found) in group {
-                        if let found {
-                            episodes += found
-                        } else if !settled && !unit.keepLayout {
-                            notes.append("第 \(season) 季的分集标题没有取到，文件名里不带标题")
-                        }
-                    }
+                let found = await self.episodes(of: unit, showID: best.id)
+                episodes = found.episodes
+                if !settled && !unit.keepLayout {
+                    notes += found.missing.map(Self.missingSeasonNote)
+                    seasonsMissing = !found.missing.isEmpty
                 }
             }
 
@@ -89,7 +95,8 @@ public struct Organizer: Sendable {
             } else if result.operations.isEmpty {
                 status = .done
             } else {
-                status = match.confident ? .ready : .uncertain
+                // A season the title does not have on TMDB says the match may be the wrong one.
+                status = match.confident && !seasonsMissing ? .ready : .uncertain
             }
             return UnitPlan(
                 unit: unit, status: status, match: best, candidates: match.candidates,
@@ -146,6 +153,117 @@ public struct Organizer: Sendable {
         let first = try await same
         // The other kind is a bonus: its failure does not hide what was found.
         return Array(first.prefix(6)) + ((try? await other) ?? []).prefix(6)
+    }
+
+    /// The episode lists for every season the unit's files are in, and the seasons TMDB
+    /// gave none for.
+    private func episodes(of unit: MediaUnit, showID: Int) async -> (episodes: [EpisodeInfo], missing: [Int]) {
+        let seasons = Set(unit.videos.compactMap { $0.episode == nil ? nil : $0.season }).sorted()
+        var episodes: [EpisodeInfo] = []
+        var missing: [Int] = []
+        await withTaskGroup(of: (Int, [EpisodeInfo]?).self) { group in
+            for season in seasons {
+                group.addTask { (season, try? await provider.episodes(showID: showID, season: season)) }
+            }
+            for await (season, found) in group {
+                if let found { episodes += found } else { missing.append(season) }
+            }
+        }
+        return (episodes, missing.sorted())
+    }
+
+    private static func missingSeasonNote(_ season: Int) -> String {
+        season == 0 ? "特别篇的分集标题没有取到，文件名里不带标题" : "第 \(season) 季的分集标题没有取到，文件名里不带标题"
+    }
+
+    // MARK: - Merging
+
+    /// Shows to merge: plans from different folders that matched the same title. A single
+    /// plan counts too when a folder of its show already sits where it would go, so the
+    /// new episodes can join it. Folders on another disk than the group's first stay out.
+    public func mergeGroups(_ plans: [UnitPlan], keepApart: Set<UUID> = []) -> [[UnitPlan]] {
+        var groups: [Int: [UnitPlan]] = [:]
+        var order: [Int] = []
+        for plan in plans where plan.unit.kind == .show && !keepApart.contains(plan.id) {
+            guard let match = plan.match, match.kind == .show else { continue }
+            switch plan.status {
+            case .pending, .unmatched, .failed: continue
+            default: break
+            }
+            if let first = groups[match.id]?.first {
+                let disks = (volume(first.unit.node.path), volume(plan.unit.node.path))
+                if let a = disks.0, let b = disks.1, a != b { continue }
+            } else {
+                order.append(match.id)
+            }
+            groups[match.id, default: []].append(plan)
+        }
+        return order.compactMap { id in
+            guard let group = groups[id] else { return nil }
+            if group.count > 1 { return group }
+            let plan = group[0]
+            guard plan.mergedFrom.isEmpty, case .conflict = plan.status, let target = plan.targetPath,
+                !PathUtil.same(target, plan.unit.node.path), exists(target)
+            else { return nil }
+            return group
+        }
+    }
+
+    /// One plan that gathers a group's episodes into a single show folder: a member
+    /// already named for the show, else an existing folder of it beside the first member,
+    /// else the member with the most episodes. Never more than "uncertain": moving files
+    /// between folders is the user's to confirm.
+    public func merge(_ group: [UnitPlan]) async -> UnitPlan? {
+        let members = group.flatMap { $0.mergedFrom.isEmpty ? [$0] : $0.mergedFrom }
+        guard let match = group.first?.match, match.kind == .show else { return nil }
+        do {
+            let details = try await provider.details(id: match.id, kind: .show)
+            let name = Naming.folderName(title: details.title, year: details.year)
+            let units = members.map(\.unit)
+            guard let first = units.first else { return nil }
+
+            var notes: [String] = []
+            let primary: MediaUnit
+            let target = PathUtil.join(PathUtil.parent(first.node.path), name)
+            if let named = units.first(where: { PathUtil.sameIgnoringCase($0.node.name, name) }) {
+                primary = named
+            } else if !units.contains(where: { PathUtil.same($0.node.path, target) }), exists(target),
+                let node = scan(target)
+            {
+                primary = Classifier.showUnit(node, isRoot: false)
+                notes.append("并入已有的「\(name)」")
+            } else {
+                primary = units.reduce(first) { best, unit in unit.videos.count > best.videos.count ? unit : best }
+            }
+            let parts = units.filter { $0.id != primary.id }
+            guard !parts.isEmpty else { return nil }
+
+            let merged = MediaUnit(
+                id: UUID(), kind: .show, node: primary.node, looseFile: nil,
+                videos: primary.videos + parts.flatMap(\.videos), query: primary.query, keepLayout: false,
+                isScanRoot: primary.isScanRoot, parts: parts.map(\.node))
+            let found = await episodes(of: merged, showID: match.id)
+            let result = Planner.plan(merged, details: details, episodes: found.episodes, exists: exists)
+
+            if units.count > 1 {
+                notes.append("把 \(units.count) 个文件夹合成一个：" + units.map(\.node.name).joined(separator: "、"))
+            }
+            let status: UnitPlan.Status
+            if let conflict = result.conflict {
+                status = .conflict(conflict)
+            } else {
+                status = result.operations.isEmpty ? .done : .uncertain
+            }
+            var plan = UnitPlan(
+                unit: merged, status: status, match: match, candidates: group.first?.candidates ?? [],
+                operations: result.operations,
+                notes: notes + (found.missing.map(Self.missingSeasonNote) + result.notes).sorted(),
+                targetPath: result.targetPath)
+            plan.mergedFrom = members
+            return plan
+        } catch {
+            return nil
+        }
     }
 
     /// Two units that would land on the same path cannot both run; every one after the

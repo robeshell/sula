@@ -17,6 +17,7 @@ struct InspectorView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         hero(plan)
                         matchSection(plan)
+                        sourcesSection(plan)
                         changesSection(plan)
                         notesSection(plan)
                     }
@@ -131,7 +132,7 @@ struct InspectorView: View {
                 Button {
                     model.choose(match, for: plan.id)
                 } label: {
-                    Label("就是这一部", systemImage: "checkmark")
+                    Label(plan.mergedFrom.isEmpty ? "就是这一部" : "确认合并", systemImage: "checkmark")
                 }
                 .buttonStyle(ChipButtonStyle(tint: Skin.amber))
             }
@@ -197,6 +198,42 @@ struct InspectorView: View {
         Task {
             await model.search(text, for: plan.id)
             searching = false
+        }
+    }
+
+    // MARK: - Merged folders
+
+    /// The folders a merged show gathers, and the way back to one plan each.
+    @ViewBuilder private func sourcesSection(_ plan: UnitPlan) -> some View {
+        if !plan.mergedFrom.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    heading("合并的文件夹 · \(plan.mergedFrom.count)")
+                    Spacer()
+                    if model.results[plan.id] == nil {
+                        Button("拆开") { model.split(plan.id) }
+                            .buttonStyle(ChipButtonStyle())
+                            .disabled(model.phase != .review)
+                            .help("不合并，按原来的文件夹分别整理")
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(plan.mergedFrom, id: \.id) { part in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(Skin.faint)
+                            Text(model.display(part.unit.node.path))
+                                .font(.system(size: 12))
+                                .foregroundStyle(Skin.soft)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            Text("\(part.unit.videos.count) 集")
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(Skin.faint)
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -4,19 +4,17 @@ import SwiftUI
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var light = PointerLight()
-    @State private var confirmingRun = false
-    @State private var confirmingUndo = false
-    @State private var showingCleanup = false
-    @State private var showingInspector = true
     @State private var dropTargeted = false
+    /// The tiles have keyboard focus, so space opens Quick Look.
+    @FocusState private var gridFocused: Bool
 
     var body: some View {
         @Bindable var model = model
 
         VStack(spacing: 0) {
-            TopBar(showingInspector: $showingInspector)
+            TopBar()
             if model.mode == .batch {
-                BatchView(isTargeted: dropTargeted, undo: { confirmingUndo = true })
+                BatchView(isTargeted: dropTargeted, undo: { model.isConfirmingUndo = true })
             } else {
                 organize
             }
@@ -30,31 +28,36 @@ struct ContentView: View {
             if case .active(let point) = phase { light.location = point }
         }
         .environment(light)
-        .animation(.spring(duration: 0.35), value: showingInspector)
+        .animation(.spring(duration: 0.35), value: model.showingInspector)
         .dropDestination(for: URL.self) { urls, _ in
             if model.mode == .batch {
                 model.batch.add(urls)
                 return !urls.isEmpty
             }
             guard let url = urls.first, model.phase != .executing else { return false }
-            model.open(url)
+            model.openFolder(url)
             return true
         } isTargeted: {
             dropTargeted = $0
         }
         .fileImporter(isPresented: $model.isPickingFolder, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { model.open(url) }
+            if case .success(let url) = result { model.openFolder(url) }
         }
-        .confirmationDialog("整理 \(model.executableCount) 项？", isPresented: $confirmingRun) {
+        .onChange(of: model.selection) {
+            guard let plan = model.selectedPlan else { return }
+            gridFocused = true
+            FinderBridge.followSelection(model.videos(of: plan))
+        }
+        .confirmationDialog("整理 \(model.executableCount) 项？", isPresented: $model.isConfirmingRun) {
             Button("整理") { model.execute() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("会按方案改名、移动，并写入缺少的 NFO 和图片。已有的文件不会被覆盖，整理后可以撤销。")
         }
-        .sheet(isPresented: $showingCleanup) {
+        .sheet(isPresented: $model.isShowingCleanup) {
             CleanupView().environment(model)
         }
-        .confirmationDialog("撤销上一次操作？", isPresented: $confirmingUndo) {
+        .confirmationDialog("撤销上一次操作？", isPresented: $model.isConfirmingUndo) {
             Button("撤销") { model.undoLastRun() }
             Button("取消", role: .cancel) {}
         } message: {
@@ -78,7 +81,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if showingInspector, model.root != nil {
+            if model.showingInspector, model.root != nil {
                 InspectorView()
                     .frame(width: 348)
                     .padding(.trailing, 16)
@@ -86,7 +89,7 @@ struct ContentView: View {
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        Dock(run: { confirmingRun = true }, undo: { confirmingUndo = true }, cleanup: { showingCleanup = true })
+        Dock(run: { model.isConfirmingRun = true }, undo: { model.isConfirmingUndo = true }, cleanup: { model.isShowingCleanup = true })
     }
 
     // MARK: - Review
@@ -118,6 +121,14 @@ struct ContentView: View {
                 .animation(.spring(duration: 0.45), value: model.plans.map(\.status))
             }
             .scrollIndicators(.never)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($gridFocused)
+            .onKeyPress(.space) {
+                guard let plan = model.selectedPlan else { return .ignored }
+                FinderBridge.toggleQuickLook(model.videos(of: plan))
+                return .handled
+            }
         }
     }
 
@@ -164,7 +175,6 @@ struct ContentView: View {
 
 private struct TopBar: View {
     @Environment(AppModel.self) private var model
-    @Binding var showingInspector: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -204,7 +214,7 @@ private struct TopBar: View {
                     .help("选择要整理的文件夹")
 
                     Button {
-                        showingInspector.toggle()
+                        model.showingInspector.toggle()
                     } label: {
                         Label("详情", systemImage: "sidebar.trailing")
                     }
@@ -304,6 +314,12 @@ private struct DropStage: View {
             .shadow(color: Skin.copper.opacity(0.6), radius: 18, x: 0, y: 6)
             .padding(.top, 8)
 
+            if !model.recentFolders.isEmpty, !isTargeted {
+                RecentFolders()
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            }
+
             if !model.hasKey {
                 SettingsLink {
                     Label("还没有设置 TMDB 密钥", systemImage: "key.fill")
@@ -315,6 +331,47 @@ private struct DropStage: View {
         .onAppear {
             withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) { breathing = true }
         }
+    }
+}
+
+/// The last few folders, one click from being read again.
+private struct RecentFolders: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 7) {
+            Text("最近打开")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Skin.faint)
+            ForEach(model.recentFolders.prefix(4), id: \.self) { url in
+                RecentLink(url: url)
+            }
+        }
+    }
+}
+
+/// A folder name as plain text that brightens under the pointer.
+private struct RecentLink: View {
+    @Environment(AppModel.self) private var model
+    let url: URL
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            model.openFolder(url)
+        } label: {
+            Text(url.lastPathComponent)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(hovering ? Color.white : Skin.soft)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 300)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .help(url.path)
     }
 }
 
@@ -378,22 +435,18 @@ private struct Dock: View {
                     Label("撤销上一次", systemImage: "arrow.uturn.backward")
                 }
                 .buttonStyle(PillButtonStyle())
-                .disabled(model.lastJournal == nil || model.phase == .executing)
+                .disabled(!model.canUndo)
                 .help("把上一次整理的改动改回原样")
 
                 SlideToConfirm(
                     title: model.executableCount > 0 ? "滑动整理 \(model.executableCount) 项" : "没有可整理的项目",
-                    isEnabled: canRun, isBusy: model.phase == .executing,
+                    isEnabled: model.canRun, isBusy: model.phase == .executing,
                     action: { model.execute() }, fallback: run)
             }
         }
         .padding(.horizontal, 18)
         .padding(.top, 8)
         .padding(.bottom, 16)
-    }
-
-    private var canRun: Bool {
-        model.executableCount > 0 && model.phase == .review
     }
 
     private var busy: Bool {

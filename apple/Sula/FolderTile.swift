@@ -163,13 +163,13 @@ private struct Folder: View {
 
     private var secondaryLine: String {
         if let error = result?.error { return error }
-        if model.advising.contains(plan.id) { return "agent 正在看…" }
+        if model.advising.contains(plan.id) { return "AI 正在看…" }
         if !plan.mergedFrom.isEmpty, plan.status == .uncertain {
             return plan.mergedFrom.count > 1 ? "\(plan.mergedFrom.count) 个文件夹合成一个，点开确认" : "补进已有的剧集文件夹，点开确认"
         }
         switch plan.status {
         case .conflict(let message), .failed(let message): return message
-        case .uncertain where plan.advice?.pickedMatch == true: return "agent 建议这一部，点开确认"
+        case .uncertain where plan.advice?.pickedMatch == true: return "AI 建议这一部，点开确认"
         case .uncertain: return "不确定是不是这一部，点开确认"
         case .unmatched: return "TMDB 上没有找到，点开搜索"
         case .pending: return model.hasKey ? "匹配中…" : "等待 TMDB 密钥"

@@ -61,7 +61,7 @@ struct CleanupView: View {
             Button("移到废纸篓", role: .destructive) { model.cleanUp() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("不会永久删除，可以用「撤销上一次」放回原处。")
+            Text("不会永久删除，可以用「撤销上一次」放回原处。清理后空下来的文件夹会一起删掉。")
         }
     }
 

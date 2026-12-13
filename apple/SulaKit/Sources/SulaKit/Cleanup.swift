@@ -27,7 +27,53 @@ public enum Cleanup {
             guard seen.insert(unit.node.path).inserted else { continue }
             collect(unit.node, inSampleFolder: false, into: &found)
         }
+        // Folders with no video left in them and nothing but leftovers, such as a season
+        // folder a merge moved the episodes out of: cleaning them up empties them.
+        func spare(_ node: DirNode, isRoot: Bool) {
+            if seen.contains(node.path) { return }
+            if !(isRoot && rootIsContainer), let junk = onlyLeftovers(node) {
+                found += junk
+                return
+            }
+            node.dirs.forEach { spare($0, isRoot: false) }
+        }
+        spare(root, isRoot: true)
         return found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    /// Every file under the folder when all of them are leftovers, else nil.
+    private static func onlyLeftovers(_ node: DirNode) -> [Leftover]? {
+        var found: [Leftover] = []
+        func walk(_ node: DirNode) -> Bool {
+            for file in node.files {
+                guard let kind = kind(of: file) else { return false }
+                found.append(Leftover(path: PathUtil.join(node.path, file.name), size: file.size, kind: kind))
+            }
+            return node.dirs.allSatisfy(walk)
+        }
+        return walk(node) && !found.isEmpty ? found : nil
+    }
+
+    /// The folders that hold nothing once the `removed` files are gone, deepest first.
+    /// Folders that were empty to begin with are the user's and are not listed.
+    public static func emptiedFolders(removing removed: Set<String>, in root: DirNode, includeRoot: Bool) -> [String] {
+        var out: [String] = []
+        func walk(_ node: DirNode) -> (empty: Bool, touched: Bool) {
+            var empty = true
+            var touched = false
+            for file in node.files {
+                if removed.contains(PathUtil.join(node.path, file.name)) { touched = true } else { empty = false }
+            }
+            for dir in node.dirs {
+                let inner = walk(dir)
+                empty = empty && inner.empty
+                touched = touched || inner.touched
+            }
+            if empty, touched, includeRoot || node.path != root.path { out.append(node.path) }
+            return (empty, touched)
+        }
+        _ = walk(root)
+        return out
     }
 
     private static func collect(_ node: DirNode, inSampleFolder: Bool, into found: inout [Leftover]) {

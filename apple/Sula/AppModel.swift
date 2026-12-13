@@ -287,9 +287,21 @@ final class AppModel {
         guard !chosen.isEmpty else { return }
         isCleaning = true
         let store = store
+        let roots = roots
+        let containers = containerRoots
         Task {
             let ids = Dictionary(uniqueKeysWithValues: chosen.map { (UUID(), $0.path) })
-            let steps = ids.map { Executor.Step(id: $0.key, operations: [.trash($0.value)]) }
+            var steps = ids.map { Executor.Step(id: $0.key, operations: [.trash($0.value)]) }
+            // Folders that held only these files go too, in the same run, so undo brings them back.
+            let removed = Set(chosen.map(\.path))
+            let emptied = await Task.detached {
+                roots.flatMap { root in
+                    (try? Scanner.scan(root)).map {
+                        Cleanup.emptiedFolders(removing: removed, in: $0, includeRoot: !containers.contains(root.path))
+                    } ?? []
+                }
+            }.value
+            if !emptied.isEmpty { steps.append(Executor.Step(id: UUID(), operations: emptied.map { .removeEmptyDirectory($0) })) }
             let run = await Executor(store: store).run(steps: steps, root: root.path, otherRoots: others)
             if !run.journal.entries.isEmpty { lastJournal = run.journal }
             var errors: [String: String] = [:]
@@ -302,8 +314,14 @@ final class AppModel {
             leftoverErrors = errors
             isCleaning = false
             if moved > 0 {
-                // Plans were made from the old listing; read the folder again so none refers to a removed file.
-                open(roots)
+                // Plans were made from the old listing; read the folders again so none refers to a removed file.
+                let remaining = roots.filter { FileManager.default.fileExists(atPath: $0.path) }
+                guard !remaining.isEmpty else {
+                    close()
+                    summary = "已把 \(moved) 个文件移到废纸篓"
+                    return
+                }
+                open(remaining)
                 summary = errors.isEmpty ? "已把 \(moved) 个文件移到废纸篓" : "\(moved) 个移到了废纸篓，\(errors.count) 个没有动"
                 leftoverChecked = Set(errors.keys)
                 leftoverErrors = errors

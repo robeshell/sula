@@ -285,14 +285,19 @@ public enum Planner {
             return nil
         })
         for part in unit.parts {
-            var left = 0
+            var left: [FileEntry] = []
             func walk(_ node: DirNode) {
                 emptied.insert(node.path)
-                left += node.files.filter { !movedFrom.contains(key(PathUtil.join(node.path, $0.name))) }.count
+                left += node.files.filter { !movedFrom.contains(key(PathUtil.join(node.path, $0.name))) }
                 node.dirs.forEach(walk)
             }
             walk(part)
-            if left > 0 { result.notes.append("「\(part.name)」里还有 \(left) 个别的文件，这个文件夹会留着") }
+            if left.isEmpty { continue }
+            if left.allSatisfy({ Cleanup.kind(of: $0) != nil }) {
+                result.notes.append("「\(part.name)」里只剩 \(left.count) 个下载残留，在「残留」里清掉后这个文件夹会一起删掉")
+            } else {
+                result.notes.append("「\(part.name)」里还有 \(left.count) 个别的文件，这个文件夹会留着")
+            }
         }
 
         for path in emptied.sorted(by: { $0.count > $1.count }) where !seasonDirs.values.contains(path) {

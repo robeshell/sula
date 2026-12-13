@@ -29,6 +29,32 @@ import Testing
         ])
     }
 
+    @Test func foldersWithOnlyLeftoversAreFoundAndEmptiedAfterwards() {
+        // What a merge leaves of a season folder: its torrent, nothing else.
+        let season = DirNode(path: "/anime/Show S02", files: [FileEntry(name: "a.torrent", size: 9)])
+        #expect(Cleanup.leftovers(in: season).map(\.path) == ["/anime/Show S02/a.torrent"])
+        #expect(Cleanup.emptiedFolders(removing: ["/anime/Show S02/a.torrent"], in: season, includeRoot: true) == ["/anime/Show S02"])
+        #expect(Cleanup.emptiedFolders(removing: ["/anime/Show S02/a.torrent"], in: season, includeRoot: false).isEmpty)
+
+        let anime = DirNode(
+            path: "/anime", files: [FileEntry(name: "loose.torrent", size: 1)],
+            dirs: [
+                DirNode(path: "/anime/Show S03", files: [FileEntry(name: "b.torrent", size: 9)],
+                        dirs: [DirNode(path: "/anime/Show S03/links", files: [FileEntry(name: "site.url", size: 1)])]),
+                DirNode(path: "/anime/Notes", files: [FileEntry(name: "b.torrent", size: 9), FileEntry(name: "notes.txt", size: 9)]),
+                DirNode(path: "/anime/Empty"),
+            ])
+        // A container's own files and a folder with anything else in it are left out.
+        #expect(Cleanup.leftovers(in: anime, rootIsContainer: true).map(\.path) == [
+            "/anime/Show S03/b.torrent", "/anime/Show S03/links/site.url",
+        ])
+        let removed: Set<String> = ["/anime/Show S03/b.torrent", "/anime/Show S03/links/site.url", "/anime/Notes/b.torrent"]
+        // Deepest first; a folder that was already empty is not the cleanup's to remove.
+        #expect(Cleanup.emptiedFolders(removing: removed, in: anime, includeRoot: false) == [
+            "/anime/Show S03/links", "/anime/Show S03",
+        ])
+    }
+
     @Test func aVideoNamedLikeAnAdvertKeepsItsCompanions() {
         let files = [big("www.site.com.Movie.2020.mkv")]
         let stems = ["www.site.com.Movie.2020"]

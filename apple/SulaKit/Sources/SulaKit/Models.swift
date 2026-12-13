@@ -37,6 +37,11 @@ public struct VideoFile: Sendable, Hashable {
     public var name: String
     public var season: Int?
     public var episode: Int?
+    /// The file's own name gave the season, so its numbers are not counted across seasons.
+    public var seasonInName = false
+    /// The number the name gave when it counted across the whole run, before it was
+    /// turned into `season` and `episode`.
+    public var absoluteEpisode: Int?
 
     public var path: String { PathUtil.join(dir, name) }
 }
@@ -111,13 +116,16 @@ public struct TitleDetails: Sendable, Hashable {
     public var premiered: String?
     public var posterURL: URL?
     public var backdropURL: URL?
+    /// A show's episode count per season number, as TMDB lists them.
+    public var seasons: [Int: Int] = [:]
 
     public init(
         tmdbID: Int, imdbID: String? = nil, kind: MediaKind, title: String, originalTitle: String = "",
         year: Int? = nil, overview: String = "", tagline: String = "", rating: Double? = nil, votes: Int? = nil,
         genres: [String] = [], studios: [String] = [], premiered: String? = nil, posterURL: URL? = nil,
-        backdropURL: URL? = nil
+        backdropURL: URL? = nil, seasons: [Int: Int] = [:]
     ) {
+        self.seasons = seasons
         self.tmdbID = tmdbID
         self.imdbID = imdbID
         self.kind = kind

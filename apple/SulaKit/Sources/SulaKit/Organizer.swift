@@ -79,6 +79,12 @@ public struct Organizer: Sendable {
             var notes: [String] = []
             var episodes: [EpisodeInfo] = []
             var seasonsMissing = false
+            var renumbered = false
+            if unit.kind == .show, !settled, !unit.keepLayout {
+                let before = unit.videos
+                unit.videos = AbsoluteNumbering.renumber(unit.videos, seasons: details.seasons)
+                renumbered = unit.videos != before
+            }
             if unit.kind == .show {
                 let found = await self.episodes(of: unit, showID: best.id)
                 episodes = found.episodes
@@ -95,8 +101,11 @@ public struct Organizer: Sendable {
             } else if result.operations.isEmpty {
                 status = .done
             } else {
-                // A season the title does not have on TMDB says the match may be the wrong one.
-                status = match.confident && !seasonsMissing ? .ready : .uncertain
+                // A season the title does not have on TMDB says the match may be the wrong one,
+                // and numbers counted across the run are a guess from TMDB's season lengths:
+                // both wait for the user, until the user picks the title themselves.
+                let looksOff = seasonsMissing || renumbered
+                status = match.confident && (choice != nil || !looksOff) ? .ready : .uncertain
             }
             return UnitPlan(
                 unit: unit, status: status, match: best, candidates: match.candidates,
@@ -240,7 +249,7 @@ public struct Organizer: Sendable {
 
             let merged = MediaUnit(
                 id: UUID(), kind: .show, node: primary.node, looseFile: nil,
-                videos: primary.videos + parts.flatMap(\.videos), query: primary.query, keepLayout: false,
+                videos: AbsoluteNumbering.renumber(primary.videos + parts.flatMap(\.videos), seasons: details.seasons), query: primary.query, keepLayout: false,
                 isScanRoot: primary.isScanRoot, parts: parts.map(\.node))
             let found = await episodes(of: merged, showID: match.id)
             let result = Planner.plan(merged, details: details, episodes: found.episodes, exists: exists)

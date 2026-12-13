@@ -88,7 +88,10 @@ public enum Classifier {
             for file in dir.files where isMainVideo(file) {
                 let parsed = FileNameParser.parseEpisode(file.name)
                 let season = parsed.season ?? dirSeason ?? folder.season ?? (parsed.episode != nil ? 1 : nil)
-                videos.append(VideoFile(dir: dir.path, name: file.name, season: season, episode: parsed.episode))
+                videos.append(
+                    VideoFile(
+                        dir: dir.path, name: file.name, season: season, episode: parsed.episode,
+                        seasonInName: parsed.season != nil))
             }
             // Inside a show, `SP` and `OVA` folders hold specials, not extras.
             for sub in dir.dirs where !isExtrasFolder(sub.name) || isSpecialsFolder(sub.name) {

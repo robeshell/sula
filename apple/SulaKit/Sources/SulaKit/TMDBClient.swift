@@ -79,7 +79,7 @@ public struct TMDBClient: MetadataProvider {
         let raw: DetailsPayload = try await get(path, [URLQueryItem(name: "append_to_response", value: "external_ids")])
         let date = raw.release_date ?? raw.first_air_date
         let companies = (kind == .movie ? raw.production_companies : raw.networks) ?? raw.production_companies ?? []
-        return TitleDetails(
+        var details = TitleDetails(
             tmdbID: raw.id, imdbID: (raw.imdb_id ?? raw.external_ids?.imdb_id).flatMap { $0.isEmpty ? nil : $0 },
             kind: kind, title: raw.title ?? raw.name ?? "",
             originalTitle: raw.original_title ?? raw.original_name ?? "", year: Self.year(date),
@@ -87,6 +87,8 @@ public struct TMDBClient: MetadataProvider {
             votes: raw.vote_count, genres: (raw.genres ?? []).map(\.name), studios: companies.map(\.name),
             premiered: date.flatMap { $0.isEmpty ? nil : $0 }, posterURL: Self.image(raw.poster_path),
             backdropURL: Self.image(raw.backdrop_path))
+        details.seasons = Dictionary((raw.seasons ?? []).map { ($0.season_number, $0.episode_count ?? 0) }) { a, _ in a }
+        return details
     }
 
     public func episodes(showID: Int, season: Int) async throws -> [EpisodeInfo] {
@@ -185,6 +187,12 @@ public struct TMDBClient: MetadataProvider {
         var poster_path: String?
         var backdrop_path: String?
         var external_ids: ExternalIDs?
+        var seasons: [SeasonSummary]?
+    }
+
+    private struct SeasonSummary: Decodable {
+        var season_number: Int
+        var episode_count: Int?
     }
 
     private struct SeasonPayload: Decodable {

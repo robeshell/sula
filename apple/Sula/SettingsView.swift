@@ -39,7 +39,7 @@ struct SettingsView: View {
                 }
             } footer: {
                 if model.agentIsInstalled {
-                    Text("agent 只看文件名、只给建议，改名仍然要你确认。").foregroundStyle(.secondary)
+                    Text("AI 只看文件名、只给建议，改名仍然要你确认。").foregroundStyle(.secondary)
                 } else {
                     Label("这台 Mac 上没有找到它，不会去问", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)

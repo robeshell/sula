@@ -55,8 +55,8 @@ public enum AdvisorError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .notInstalled(let name): "没有找到 \(name)"
-        case .failed(let message): message.isEmpty ? "agent 没有正常结束" : message
-        case .unreadable: "agent 的回答看不懂"
+        case .failed(let message): message.isEmpty ? "AI 没有正常结束" : message
+        case .unreadable: "AI 的回答看不懂"
         }
     }
 }

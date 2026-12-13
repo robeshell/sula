@@ -198,7 +198,7 @@ struct InspectorView: View {
             if model.advising.contains(plan.id) {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("agent 正在看…").font(.system(size: 12)).foregroundStyle(Skin.soft)
+                    Text("AI 正在看…").font(.system(size: 12)).foregroundStyle(Skin.soft)
                 }
             } else if let advice = plan.advice, !advice.reason.isEmpty {
                 // What the agent said. It only suggests: the button below is still the user's.

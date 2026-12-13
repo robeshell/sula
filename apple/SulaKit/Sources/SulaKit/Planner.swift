@@ -176,6 +176,10 @@ public enum Planner {
         let known = Dictionary(episodes.map { (EpisodeKey(season: $0.season, episode: $0.episode), $0) }) { a, _ in a }
         let titles = known.mapValues(\.title)
         var placed: [(episode: EpisodeKey, dir: String, stem: String)] = []
+        /// Each episode's video where it ends up, for the subtitles that are kept apart from it.
+        var landed: [(video: VideoFile, dir: String, stem: String)] = []
+        var companions = Set<String>()
+        if let note = AbsoluteNumbering.note(unit.videos) { result.notes.append(note) }
 
         var nodes: [String: DirNode] = [:]
         func index(_ node: DirNode) {
@@ -261,10 +265,14 @@ public enum Planner {
                         && !Classifier.isVideo(file.name))
             }
             for file in related {
+                companions.insert(key(PathUtil.join(video.dir, file.name)))
                 let from = PathUtil.join(current(video.dir), file.name)
                 let to = PathUtil.join(targetDir, newStem + file.name.dropFirst(stem.count))
                 if PathUtil.same(from, to) {
-                    if file.name == video.name { placed.append((episodeKey, targetDir, newStem)) }
+                    if file.name == video.name {
+                        placed.append((episodeKey, targetDir, newStem))
+                        landed.append((video, targetDir, newStem))
+                    }
                     continue
                 }
                 if key(from) != key(to), occupied.contains(key(to)) {
@@ -272,12 +280,77 @@ public enum Planner {
                     continue
                 }
                 result.operations.append(.move(from: from, to: to))
-                if file.name == video.name { placed.append((episodeKey, targetDir, newStem)) }
+                if file.name == video.name {
+                    placed.append((episodeKey, targetDir, newStem))
+                    landed.append((video, targetDir, newStem))
+                }
                 occupied.remove(key(from))
                 occupied.insert(key(to))
                 if current(video.dir) != targetDir, video.dir != dir { emptied.insert(current(video.dir)) }
             }
         }
+
+        // Subtitles in their own folder, or named by the episode only, go beside their video.
+        var subtitles: [(dir: String, file: FileEntry)] = []
+        func gather(_ node: DirNode) {
+            for file in node.files where Subtitles.isSubtitle(file.name) {
+                if !companions.contains(key(PathUtil.join(node.path, file.name))) { subtitles.append((node.path, file)) }
+            }
+            for sub in node.dirs where !Classifier.isExtrasFolder(sub.name) || Classifier.isSpecialsFolder(sub.name) {
+                gather(sub)
+            }
+        }
+        gather(unit.node)
+        unit.parts.forEach(gather)
+        func namedAfter(_ stem: String, _ video: VideoFile) -> Bool {
+            let videoStem = PathUtil.splitExtension(video.name).stem
+            return stem == videoStem || stem.hasPrefix(videoStem + ".")
+        }
+        func onlySeason(_ items: [(video: VideoFile, dir: String, stem: String)]) -> Int? {
+            let seasons = Set(items.compactMap(\.video.season))
+            return seasons.count == 1 ? seasons.first : nil
+        }
+        var subtitled = 0
+        for (subDir, file) in subtitles {
+            let (stem, ext) = PathUtil.splitExtension(file.name)
+            let parsed = FileNameParser.parseEpisode(Subtitles.base(file.name))
+            // Its season: from its name, the videos beside it or around its `Subs` folder,
+            // the folder names, or the only season there is.
+            let around = subDir == dir ? subDir : PathUtil.parent(subDir)
+            let season =
+                parsed.season ?? onlySeason(landed.filter { $0.video.dir == subDir })
+                ?? onlySeason(landed.filter { $0.video.dir == around })
+                ?? Classifier.seasonNumber(ofFolder: PathUtil.name(subDir))
+                ?? (subDir == dir ? nil : Classifier.seasonNumber(ofFolder: PathUtil.name(around)))
+                ?? onlySeason(landed)
+            var matches = landed.filter { namedAfter(stem, $0.video) }
+            if matches.isEmpty, let number = parsed.episode {
+                // Numbered across the run, like the videos it belongs with.
+                if parsed.season == nil { matches = landed.filter { $0.video.absoluteEpisode == number } }
+                if matches.count != 1 {
+                    matches = landed.filter { $0.video.episode == number && (season == nil || $0.video.season == season) }
+                }
+            }
+            guard matches.count == 1, let target = matches.first else { continue }
+            let videoStem = PathUtil.splitExtension(target.video.name).stem
+            let name =
+                namedAfter(stem, target.video)
+                ? target.stem + file.name.dropFirst(videoStem.count)
+                : target.stem + (Subtitles.language(file.name).map { ".\($0)" } ?? "") + ".\(ext)"
+            let from = PathUtil.join(current(subDir), file.name)
+            let to = PathUtil.join(target.dir, name)
+            if PathUtil.same(from, to) { continue }
+            if key(from) != key(to), occupied.contains(key(to)) {
+                result.notes.append("「\(name)」已存在，字幕「\(file.name)」保持原样")
+                continue
+            }
+            result.operations.append(.move(from: from, to: to))
+            occupied.remove(key(from))
+            occupied.insert(key(to))
+            subtitled += 1
+            if subDir != dir, current(subDir) != target.dir { emptied.insert(current(subDir)) }
+        }
+        if subtitled > 0 { result.notes.append("把 \(subtitled) 个单独放的字幕配到了对应的集") }
 
         // Merged folders: their episodes moved out, so each goes once nothing is left in it.
         let movedFrom = Set(result.operations.compactMap { operation -> String? in

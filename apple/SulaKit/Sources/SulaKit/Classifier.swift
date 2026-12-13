@@ -18,7 +18,7 @@ public enum Classifier {
         let mayBeUnit = !(isRoot && rootIsContainer)
 
         if mayBeUnit {
-            if videoSubdirs.contains(where: isSeasonFolder) || looksLikeEpisodes(videos) {
+            if videoSubdirs.contains(where: isSeasonFolder) || looksLikeEpisodes(videos, folder: node.name) {
                 out.append(showUnit(node, isRoot: isRoot))
                 return
             }
@@ -85,8 +85,12 @@ public enum Classifier {
         var videos: [VideoFile] = []
 
         func collect(_ dir: DirNode, season dirSeason: Int?) {
-            for file in dir.files where isMainVideo(file) {
-                let parsed = FileNameParser.parseEpisode(file.name)
+            let mains = dir.files.filter(isMainVideo)
+            // Names that only make sense together: `001.mp4`, `01 标题.mp4`.
+            let run = NumberRun.episodes(in: mains.map(\.name), filmsToo: true) ?? [:]
+            for file in mains {
+                var parsed = FileNameParser.parseEpisode(file.name)
+                if parsed.episode == nil { parsed.episode = run[file.name] }
                 let season = parsed.season ?? dirSeason ?? folder.season ?? (parsed.episode != nil ? 1 : nil)
                 videos.append(
                     VideoFile(
@@ -166,7 +170,11 @@ public enum Classifier {
     /// A single file counts only with an explicit `S01E02`. Several files count when at
     /// least half carry an episode number; bare trailing numbers (`Show 05`) are accepted
     /// only without a year, so `Toy Story 2 (1999)` stays a movie.
-    private static func looksLikeEpisodes(_ videos: [FileEntry]) -> Bool {
+    ///
+    /// Names that say nothing alone (`001.mp4`, `01 标题.mp4`) count when the folder's files
+    /// form a numbered run; a title with a small plain number (`哈利波特2`) is a film series
+    /// unless the folder itself says episodes (`全12集`).
+    private static func looksLikeEpisodes(_ videos: [FileEntry], folder: String) -> Bool {
         if videos.isEmpty { return false }
         if videos.count == 1 {
             let parsed = FileNameParser.parseTitle(videos[0].name)
@@ -177,7 +185,9 @@ public enum Classifier {
             let loose = FileNameParser.parseEpisode(file.name)
             return loose.episode != nil && loose.year == nil
         }
-        return numbered.count >= 2 && numbered.count * 2 >= videos.count
+        if numbered.count >= 2, numbered.count * 2 >= videos.count { return true }
+        let saysEpisodes = FileNameParser.episodeCount(in: folder) != nil
+        return NumberRun.episodes(in: videos.map(\.name), filmsToo: saysEpisodes) != nil
     }
 
     private static let rxSeasonFolder = Rx(#"^(?:Season|S)\s*(\d{1,2})$"#, .caseInsensitive)

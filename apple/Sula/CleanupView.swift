@@ -61,7 +61,9 @@ struct CleanupView: View {
             Button("移到废纸篓", role: .destructive) { model.cleanUp() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("不会永久删除，可以用「撤销上一次」放回原处。清理后空下来的文件夹会一起删掉。")
+            Text(
+                "不会永久删除，可以用「撤销上一次」放回原处。清理后空下来的文件夹会一起删掉。网络共享盘没有废纸篓，那里的文件会放进盘上的隐藏文件夹「\(Executor.shelfName)」，确认没问题后再自己清空。"
+            )
         }
     }
 

@@ -89,14 +89,63 @@ import Testing
         #expect(box.listing("lib") == ["Movie (2020)", "Movie (2020)/Movie (2020).mkv", "Movie (2020)/a.torrent"])
     }
 
-    @Test func noTrashMeansTheFileStays() async throws {
+    @Test func noTrashAndNoShelfMeansTheFileStays() async throws {
         let box = try Sandbox()
         try box.add("lib/a.torrent")
         struct NoTrash: Error {}
-        let executor = Executor(store: JournalStore(directory: box.url("journal")), discard: { _ in throw NoTrash() })
+        let executor = Executor(
+            store: JournalStore(directory: box.url("journal")), discard: { _ in throw NoTrash() },
+            shelve: { _, _ in throw NoTrash() })
         let run = await executor.run(steps: [Executor.Step(id: UUID(), operations: [.trash(box.url("lib/a.torrent").path)])], root: box.url("lib").path)
         #expect(run.results[0].error?.contains("没有动它") == true)
         #expect(run.journal.entries.isEmpty)
         #expect(box.listing("lib") == ["a.torrent"])
+    }
+
+    @Test func withoutATrashFilesAreSetAsideOnTheirDiskAndComeBack() async throws {
+        let box = try Sandbox()
+        try box.add("lib/Show S02/a.torrent")
+        try box.add("lib/Show S03/a.torrent")
+        struct NoTrash: Error {}
+        let shelf = box.url("shelf").path
+        let executor = Executor(
+            store: JournalStore(directory: box.url("journal")), discard: { _ in throw NoTrash() },
+            shelve: { url, _ in
+                // The real one works from the disk's top; here the sandbox stands in for it.
+                let below = url.path.components(separatedBy: "/lib/").last!
+                let target = URL(fileURLWithPath: shelf).appendingPathComponent(below)
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: url, to: target)
+                return target
+            })
+        let lib = box.url("lib").path
+        let run = await executor.run(
+            steps: [
+                Executor.Step(id: UUID(), operations: [.trash(lib + "/Show S02/a.torrent")]),
+                Executor.Step(id: UUID(), operations: [.trash(lib + "/Show S03/a.torrent")]),
+                Executor.Step(id: UUID(), operations: [.removeEmptyDirectory(lib + "/Show S02"), .removeEmptyDirectory(lib + "/Show S03")]),
+            ], root: lib)
+        #expect(run.results.allSatisfy { $0.error == nil })
+        #expect(run.results[0].warnings == ["「a.torrent」所在的盘没有废纸篓，放进了盘上的「.Sula 回收站」"])
+        #expect(box.listing("lib").isEmpty)
+        #expect(box.listing("shelf") == ["Show S02", "Show S02/a.torrent", "Show S03", "Show S03/a.torrent"])
+
+        #expect(executor.undo(run.journal).problems.isEmpty)
+        #expect(box.listing("lib") == ["Show S02", "Show S02/a.torrent", "Show S03", "Show S03/a.torrent"])
+    }
+
+    @Test func theShelfKeepsThePathAndNeverOverwrites() throws {
+        let box = try Sandbox()
+        try box.add("lib/Show/a.torrent")
+        let date = Date(timeIntervalSince1970: 0)
+        // The sandbox stands in for the disk's top folder.
+        let top = box.root.path
+        let first = try Executor.shelve(box.url("lib/Show/a.torrent"), date, top: top)
+        try box.add("lib/Show/a.torrent")
+        let second = try Executor.shelve(box.url("lib/Show/a.torrent"), date, top: top)
+        #expect(first.path.hasPrefix(top + "/.Sula 回收站/"))
+        #expect(first.path.hasSuffix("/lib/Show/a.torrent"))
+        #expect(second.path.hasSuffix("/lib/Show/a 2.torrent"))
+        #expect(box.listing("lib") == ["Show"])
     }
 }

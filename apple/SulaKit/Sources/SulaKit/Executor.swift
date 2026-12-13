@@ -48,8 +48,15 @@ public struct Executor: Sendable {
     private let fetch: @Sendable (URL) async throws -> Data
     private let trash: @Sendable (URL) throws -> Void
     private let discard: @Sendable (URL) throws -> URL?
+    private let shelve: @Sendable (URL, Date) throws -> URL
+
+    /// Where files go on a disk with no Trash, such as a network share: a hidden folder at
+    /// the top of that disk, one subfolder per run, each file under its own path.
+    public static let shelfName = ".Sula 回收站"
 
     /// - Parameter discard: moves a file to the Trash and says where it ended up.
+    /// - Parameter shelve: for a disk with no Trash, moves the file into `shelfName` on
+    ///   the same disk instead, for the run that started at the given time.
     public init(
         store: JournalStore = .standard,
         fetch: @escaping @Sendable (URL) async throws -> Data = { try await URLSession.shared.data(from: $0).0 },
@@ -58,9 +65,11 @@ public struct Executor: Sendable {
             var result: NSURL?
             try FileManager.default.trashItem(at: url, resultingItemURL: &result)
             return result as URL?
-        }
+        },
+        shelve: @escaping @Sendable (URL, Date) throws -> URL = Executor.shelveOnItsDisk
     ) {
         self.discard = discard
+        self.shelve = shelve
         self.store = store
         self.fetch = fetch
         self.trash = trash
@@ -133,12 +142,19 @@ public struct Executor: Sendable {
 
         case .trash(let path):
             guard files.fileExists(atPath: path) else { throw FileOpError.sourceMissing(path) }
+            let url = URL(fileURLWithPath: path)
             do {
-                // Where there is no Trash (some network shares) this fails, and the file stays.
-                let landed = try discard(URL(fileURLWithPath: path))
+                let landed = try discard(url)
                 journal.entries.append(JournalEntry(kind: .trashed, from: landed == nil ? nil : path, path: landed?.path ?? path))
             } catch {
-                throw FileOpError.system("「\(PathUtil.name(path))」无法移到废纸篓，没有动它")
+                // No Trash on this disk (network shares): set it aside on the same disk instead.
+                do {
+                    let landed = try shelve(url, journal.date)
+                    journal.entries.append(JournalEntry(kind: .trashed, from: path, path: landed.path))
+                    warnings.append("「\(PathUtil.name(path))」所在的盘没有废纸篓，放进了盘上的「\(Self.shelfName)」")
+                } catch {
+                    throw FileOpError.system("「\(PathUtil.name(path))」无法移到废纸篓：\(error.localizedDescription)，没有动它")
+                }
             }
 
         case .writeText(let path, let content):
@@ -219,6 +235,41 @@ public struct Executor: Sendable {
             problems.append("撤销记录没有更新：\(error.localizedDescription)")
         }
         return UndoResult(journal: updated, problems: problems)
+    }
+}
+
+extension Executor {
+    /// Moves a file into `shelfName` at the top of its own disk, keeping the path it had
+    /// there below a folder named for the run, and never over another file.
+    public static func shelveOnItsDisk(_ url: URL, _ date: Date) throws -> URL {
+        guard let volume = try url.resourceValues(forKeys: [.volumeURLKey]).volume else {
+            throw FileOpError.system("找不到「\(url.lastPathComponent)」所在的盘")
+        }
+        return try shelve(url, date, top: volume.standardizedFileURL.path)
+    }
+
+    static func shelve(_ url: URL, _ date: Date, top: String) throws -> URL {
+        let path = url.standardizedFileURL.path
+        let below = path.hasPrefix(top + "/") ? String(path.dropFirst(top.count + 1)) : url.lastPathComponent
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let run = PathUtil.join(PathUtil.join(top, shelfName), formatter.string(from: date))
+        var target = PathUtil.join(run, below)
+        let (stem, ext) = PathUtil.splitExtension(target)
+        var copy = 2
+        while FileManager.default.fileExists(atPath: target) {
+            target = "\(stem) \(copy)" + (ext.isEmpty ? "" : ".\(ext)")
+            copy += 1
+        }
+        do {
+            try FileManager.default.createDirectory(
+                atPath: PathUtil.parent(target), withIntermediateDirectories: true)
+        } catch {
+            throw FileOpError.system("无法在盘上建立「\(shelfName)」：\(error.localizedDescription)")
+        }
+        try FileOps.rename(path, target)
+        return URL(fileURLWithPath: target)
     }
 }
 

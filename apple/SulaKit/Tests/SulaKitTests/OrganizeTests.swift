@@ -240,6 +240,33 @@ func node(_ path: String, files: [String] = [], dirs: [DirNode] = []) -> DirNode
     }
 }
 
+@Suite struct KindTests {
+    let provider = FakeProvider(
+        titles: ["不良执念清除师": TitleDetails(tmdbID: 7, kind: .show, title: "不良执念清除师", originalTitle: "不良執念清除師", year: 2023)],
+        episodes: [EpisodeInfo(season: 1, episode: 1, title: "第 1 集")])
+
+    @Test func aShowThatLooksLikeAMovieIsFoundAndOfferedAsAShow() async throws {
+        let unit = Classifier.units(in: node("/lib", dirs: [node("/lib/不良执念清除师", files: ["不良执念清除师.EP01.mkv"])]))[0]
+        #expect(unit.kind == .movie)
+        let organizer = Organizer(provider: provider) { _ in false }
+        #expect(try await organizer.search("不良执念清除师", kind: .movie).map(\.kind) == [.show])
+
+        let plan = await organizer.resolve(unit)
+        #expect(plan.unit.kind == .show)
+        #expect(plan.unit.id == unit.id)
+        #expect(plan.status == .uncertain)
+        #expect(plan.operations.contains(.writeText(path: "/lib/不良执念清除师 (2023)/tvshow.nfo", content: NFO.render(provider.titles["不良执念清除师"]!))))
+    }
+
+    @Test func aLooseFileCannotBecomeAShow() async {
+        let unit = Classifier.units(in: node("/lib", files: ["不良执念清除师.mkv", "Other.2020.mkv"]), rootIsContainer: true)[0]
+        let pick = Candidate(id: 7, kind: .show, title: "不良执念清除师", originalTitle: "", year: 2023)
+        let plan = await Organizer(provider: provider) { _ in false }.resolve(unit, choice: pick)
+        #expect(plan.status == .conflict("这里的文件没法按剧集整理"))
+        #expect(plan.operations.isEmpty)
+    }
+}
+
 private struct FakeAdvisor: Advisor {
     var advice: Advice
     func advise(_ request: AdviceRequest) async throws -> Advice { advice }

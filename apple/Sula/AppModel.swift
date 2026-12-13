@@ -305,7 +305,7 @@ final class AppModel {
         do {
             let found = try await organizer.search(query, kind: kind)
             guard let index = plans.firstIndex(where: { $0.id == id }) else { return }
-            plans[index].candidates = Array(found.prefix(8))
+            plans[index].candidates = found
             if found.isEmpty { notice = Notice(title: "没有找到", message: "TMDB 上没有「\(query)」的结果。") }
         } catch {
             notice = Notice(title: "搜索失败", message: error.localizedDescription)

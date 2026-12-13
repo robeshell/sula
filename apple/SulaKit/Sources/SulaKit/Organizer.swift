@@ -27,6 +27,16 @@ public struct Organizer: Sendable {
     public func resolve(
         _ unit: MediaUnit, choice: Candidate? = nil, candidates: [Candidate] = [], confirmed: Bool = true
     ) async -> UnitPlan {
+        var unit = unit
+        if let choice, choice.kind != unit.kind {
+            // The user (or the agent) picked a title of the other kind: organize it as that kind.
+            guard let other = Classifier.reclassified(unit, as: choice.kind) else {
+                let wanted = choice.kind == .show ? "剧集" : "电影"
+                return UnitPlan(
+                    unit: unit, status: .conflict("这里的文件没法按\(wanted)整理"), match: choice, candidates: candidates)
+            }
+            unit = other
+        }
         // A show that is already in order only lacks optional artwork: when the lookup
         // finds nothing or fails, it stays done instead of asking for attention.
         let settled = unit.kind == .show && Planner.isSettled(unit)
@@ -37,6 +47,17 @@ public struct Organizer: Sendable {
                     return UnitPlan(unit: unit, status: .unmatched, notes: ["文件名里没有可识别的片名"])
                 }
                 match = try await Matcher.match(unit.query, kind: unit.kind, provider: provider)
+                // Nothing under this kind: the rules may have misread a show as a movie or
+                // the reverse. A find under the other kind is offered, never taken for granted.
+                if match.best == nil, !settled,
+                    let other = Classifier.reclassified(unit, as: unit.kind == .movie ? .show : .movie)
+                {
+                    let second = try await Matcher.match(other.query, kind: other.kind, provider: provider)
+                    if second.best != nil {
+                        unit = other
+                        match = MatchResult(best: second.best, candidates: second.candidates, confident: false)
+                    }
+                }
             }
             guard let best = match.best else {
                 return UnitPlan(unit: unit, status: settled ? .done : .unmatched)
@@ -116,8 +137,15 @@ public struct Organizer: Sendable {
         }
     }
 
+    /// Searches films and shows together, the unit's own kind first: when the rules got
+    /// the kind wrong, the right title is still there to pick.
     public func search(_ query: String, kind: MediaKind) async throws -> [Candidate] {
-        try await provider.search(query, year: nil, kind: kind)
+        let otherKind: MediaKind = kind == .movie ? .show : .movie
+        async let same = provider.search(query, year: nil, kind: kind)
+        async let other = provider.search(query, year: nil, kind: otherKind)
+        let first = try await same
+        // The other kind is a bonus: its failure does not hide what was found.
+        return Array(first.prefix(6)) + ((try? await other) ?? []).prefix(6)
     }
 
     /// Two units that would land on the same path cannot both run; every one after the

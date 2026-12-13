@@ -36,6 +36,27 @@ public enum Classifier {
         }
     }
 
+    /// The same unit read as the other kind, for when the names misled the rules: a show
+    /// whose only file has no episode number looks like a movie, and the other way round.
+    /// Nil when the files cannot be that kind.
+    public static func reclassified(_ unit: MediaUnit, as kind: MediaKind) -> MediaUnit? {
+        if unit.kind == kind { return unit }
+        // A loose file shares its folder with other titles; a show needs a folder of its own.
+        guard unit.looseFile == nil else { return nil }
+        let other: MediaUnit
+        switch kind {
+        case .show:
+            other = showUnit(unit.node, isRoot: unit.isScanRoot)
+        case .movie:
+            let videos = unit.node.files.filter(isMainVideo)
+            guard videos.count == 1, unit.videos.count == 1 else { return nil }
+            other = movieUnit(unit.node, video: videos[0], loose: false, isRoot: unit.isScanRoot)
+        }
+        return MediaUnit(
+            id: unit.id, kind: other.kind, node: other.node, looseFile: nil, videos: other.videos,
+            query: other.query, keepLayout: other.keepLayout, isScanRoot: other.isScanRoot)
+    }
+
     // MARK: - Units
 
     private static func movieUnit(_ node: DirNode, video: FileEntry, loose: Bool, isRoot: Bool) -> MediaUnit {

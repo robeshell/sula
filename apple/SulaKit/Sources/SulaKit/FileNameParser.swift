@@ -49,6 +49,28 @@ public enum FileNameParser {
         return nil
     }
 
+    /// `seasonSuffix`, plus `Title 2nd Season`, `Title Ⅱ` and `Title II`. Only for a folder
+    /// already known to hold a show: on a film these belong to the title (`Rocky II`).
+    public static func showSeasonSuffix(_ name: String) -> (base: String, season: Int)? {
+        if let suffix = seasonSuffix(name) { return suffix }
+        if let m = rxSuffixOrdinal.first(in: name), let base = m.group(1)?.trimmed, !base.isEmpty, let season = m.int(2) {
+            return (base, season)
+        }
+        for rx in [rxSuffixRomanLetter, rxSuffixRoman] {
+            if let m = rx.first(in: name), let base = m.group(1)?.trimmed, !base.isEmpty,
+                let season = m.group(2).flatMap({ romanNumerals[$0] })
+            {
+                return (base, season)
+            }
+        }
+        return nil
+    }
+
+    private static let romanNumerals: [String: Int] = [
+        "Ⅱ": 2, "Ⅲ": 3, "Ⅳ": 4, "Ⅴ": 5, "Ⅵ": 6, "Ⅶ": 7, "Ⅷ": 8, "Ⅸ": 9, "Ⅹ": 10,
+        "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII": 8, "IX": 9, "X": 10,
+    ]
+
     public static func chineseNumeral(_ text: String) -> Int? {
         let digits: [Character: Int] = [
             "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
@@ -69,6 +91,16 @@ public enum FileNameParser {
     private static func parse(_ raw: String, trailingEpisode: Bool) -> ParsedName {
         var name = dropExtension(raw)
         name = rxSiteBracket.replacing(in: name, with: " ").trimmed
+        // `SP01`, `OVA 2`, `OAD3`: an extra episode, filed under season 0 as TMDB does.
+        if trailingEpisode, let m = rxSpecialEp.first(in: name), let number = m.int(1) {
+            var rest = name
+            rest.replaceSubrange(m.range, with: " ")
+            var parsed = parse(rest, trailingEpisode: false)
+            parsed.title = parsed.title.trimmingCharacters(in: CharacterSet(charactersIn: " -–_."))
+            parsed.season = 0
+            parsed.episode = number
+            return parsed
+        }
         if name.hasPrefix("[") {
             return parseAnime(name, trailingEpisode: trailingEpisode)
         }
@@ -342,6 +374,11 @@ public enum FileNameParser {
     private static let rxSuffixSeasonWord = Rx(#"^(.+)\s+Season\s*(\d{1,2})\s*$"#, .caseInsensitive)
     private static let rxSuffixS = Rx(#"^(.+)\s+S(\d{1,2})\s*$"#, .caseInsensitive)
     private static let rxSuffixCnArabic = Rx(#"^(.+?)\s*第\s*(\d{1,2})\s*季\s*$"#)
+    private static let rxSuffixOrdinal = Rx(#"^(.+?)\s+(\d{1,2})(?:st|nd|rd|th)\s+Season\s*$"#, .caseInsensitive)
+    private static let rxSuffixRomanLetter = Rx(#"^(.+?)\s*([ⅡⅢⅣⅤⅥⅦⅧⅨⅩ])\s*$"#)
+    private static let rxSuffixRoman = Rx(#"^(.+?)\s+(II|III|IV|V|VI|VII|VIII|IX|X)\s*$"#)
+    private static let rxSpecialEp = Rx(
+        #"(?:^|[\s\[\]._\-(（【])(?:SP|OVA|OAD|Special)\s?(\d{1,2})(?:v\d)?(?=$|[\s\[\]._\-)）】])"#, .caseInsensitive)
     private static let rxSuffixCnHan = Rx(#"^(.+?)\s*第\s*([一二三四五六七八九十]+)\s*季\s*$"#)
 
     /// Tokens that end the title. Words that also appear in real titles (`Web`, `Limited`,

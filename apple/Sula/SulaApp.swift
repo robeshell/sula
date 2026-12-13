@@ -40,8 +40,8 @@ private struct SulaCommands: Commands {
             .disabled(!model.canSwitchMode)
 
             Menu("打开最近") {
-                ForEach(model.recentFolders, id: \.self) { url in
-                    Button(recentTitle(url)) { model.openFolder(url) }
+                ForEach(model.recentFolders, id: \.self) { urls in
+                    Button(recentTitle(urls)) { model.openFolder(urls) }
                 }
                 if !model.recentFolders.isEmpty { Divider() }
                 Button("清除菜单") { model.clearRecents() }
@@ -103,11 +103,12 @@ private struct SulaCommands: Commands {
         }
     }
 
-    /// The folder's name, with its parent's when another recent folder has the same name.
-    private func recentTitle(_ url: URL) -> String {
-        let name = url.lastPathComponent
-        let twins = model.recentFolders.filter { $0.lastPathComponent == name }.count
-        return twins > 1 ? "\(name) — \(url.deletingLastPathComponent().lastPathComponent)" : name
+    /// The entry's name, with its parent folder's when another recent entry has the same name.
+    private func recentTitle(_ urls: [URL]) -> String {
+        let name = AppModel.title(of: urls)
+        let twins = model.recentFolders.filter { AppModel.title(of: $0) == name }.count
+        guard twins > 1, let first = urls.first else { return name }
+        return "\(name) — \(first.deletingLastPathComponent().lastPathComponent)"
     }
 }
 
@@ -170,9 +171,9 @@ final class PreviewSource: NSObject, QLPreviewPanelDataSource {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    /// A folder dropped on the Dock icon, or opened with Sula from Finder.
+    /// Folders dropped on the Dock icon, or opened with Sula from Finder.
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let url = urls.first { AppModel.shared.openFolder(url) }
+        AppModel.shared.openFolder(urls)
     }
 
     // The Quick Look panel looks for its controller along the responder chain, which

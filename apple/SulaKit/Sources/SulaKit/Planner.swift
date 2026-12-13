@@ -183,6 +183,7 @@ public enum Planner {
             node.dirs.forEach(index)
         }
         index(unit.node)
+        unit.parts.forEach(index)
 
         // Folder renames planned so far: paths below a renamed folder are addressed by its new name.
         var renames: [(from: String, to: String)] = []
@@ -201,6 +202,7 @@ public enum Planner {
             node.dirs.forEach(collect)
         }
         collect(unit.node)
+        unit.parts.forEach(collect)
         func rekeyOccupied(from: String, to: String) {
             let prefix = key(from) + "/"
             occupied = Set(occupied.map { $0.hasPrefix(prefix) ? key(to) + "/" + $0.dropFirst(prefix.count) : $0 })
@@ -233,9 +235,11 @@ public enum Planner {
         var used = Set<EpisodeKey>()
         var emptied = Set<String>()
         var unnumbered = 0
-        let ordered = unit.videos.sorted {
-            ($0.season ?? .max, $0.episode ?? .max, $0.name) < ($1.season ?? .max, $1.episode ?? .max, $1.name)
-        }
+        // In listing order within an episode, so a merged show keeps the copy its own folder has.
+        let ordered = unit.videos.enumerated().sorted {
+            ($0.element.season ?? .max, $0.element.episode ?? .max, $0.offset)
+                < ($1.element.season ?? .max, $1.element.episode ?? .max, $1.offset)
+        }.map(\.element)
 
         for video in ordered {
             guard let season = video.season, let episode = video.episode else {
@@ -273,6 +277,22 @@ public enum Planner {
                 occupied.insert(key(to))
                 if current(video.dir) != targetDir, video.dir != dir { emptied.insert(current(video.dir)) }
             }
+        }
+
+        // Merged folders: their episodes moved out, so each goes once nothing is left in it.
+        let movedFrom = Set(result.operations.compactMap { operation -> String? in
+            if case .move(let from, _) = operation { return key(from) }
+            return nil
+        })
+        for part in unit.parts {
+            var left = 0
+            func walk(_ node: DirNode) {
+                emptied.insert(node.path)
+                left += node.files.filter { !movedFrom.contains(key(PathUtil.join(node.path, $0.name))) }.count
+                node.dirs.forEach(walk)
+            }
+            walk(part)
+            if left > 0 { result.notes.append("「\(part.name)」里还有 \(left) 个别的文件，这个文件夹会留着") }
         }
 
         for path in emptied.sorted(by: { $0.count > $1.count }) where !seasonDirs.values.contains(path) {

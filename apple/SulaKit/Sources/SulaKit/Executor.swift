@@ -69,15 +69,19 @@ public struct Executor: Sendable {
     /// Executes the plans in order. A failed step stops that unit only; what already
     /// happened stays in the journal so the whole run can be undone.
     public func run(
-        _ plans: [UnitPlan], root: String, progress: @Sendable (UnitResult) async -> Void = { _ in }
+        _ plans: [UnitPlan], root: String, otherRoots: [String] = [],
+        progress: @Sendable (UnitResult) async -> Void = { _ in }
     ) async -> (journal: Journal, results: [UnitResult]) {
-        await run(steps: plans.map { Step(id: $0.id, operations: $0.operations) }, root: root, progress: progress)
+        await run(
+            steps: plans.map { Step(id: $0.id, operations: $0.operations) }, root: root, otherRoots: otherRoots,
+            progress: progress)
     }
 
     public func run(
-        steps: [Step], root: String, progress: @Sendable (UnitResult) async -> Void = { _ in }
+        steps: [Step], root: String, otherRoots: [String] = [],
+        progress: @Sendable (UnitResult) async -> Void = { _ in }
     ) async -> (journal: Journal, results: [UnitResult]) {
-        var journal = Journal(root: root)
+        var journal = Journal(root: root, otherRoots: otherRoots.isEmpty ? nil : otherRoots)
         var results: [UnitResult] = []
 
         for plan in steps {

@@ -23,13 +23,22 @@ public struct Journal: Codable, Sendable, Identifiable {
     public var id: UUID
     public var date: Date
     public var root: String
+    /// The other folders that were open with `root`, when several were opened together.
+    public var otherRoots: [String]?
     public var entries: [JournalEntry]
     public var undone: Bool
 
-    public init(id: UUID = UUID(), date: Date = Date(), root: String, entries: [JournalEntry] = [], undone: Bool = false) {
+    /// Every folder that was open for the run.
+    public var roots: [String] { [root] + (otherRoots ?? []) }
+
+    public init(
+        id: UUID = UUID(), date: Date = Date(), root: String, otherRoots: [String]? = nil, entries: [JournalEntry] = [],
+        undone: Bool = false
+    ) {
         self.id = id
         self.date = date
         self.root = root
+        self.otherRoots = otherRoots
         self.entries = entries
         self.undone = undone
     }

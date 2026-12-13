@@ -34,14 +34,15 @@ struct ContentView: View {
                 model.batch.add(urls)
                 return !urls.isEmpty
             }
-            guard let url = urls.first, model.phase != .executing else { return false }
-            model.openFolder(url)
+            guard !urls.isEmpty, model.phase != .executing else { return false }
+            model.openFolder(urls)
             return true
         } isTargeted: {
             dropTargeted = $0
         }
-        .fileImporter(isPresented: $model.isPickingFolder, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { model.openFolder(url) }
+        .fileImporter(isPresented: $model.isPickingFolder, allowedContentTypes: [.folder], allowsMultipleSelection: true) {
+            result in
+            if case .success(let urls) = result { model.openFolder(urls) }
         }
         .onChange(of: model.selection) {
             guard let plan = model.selectedPlan else { return }
@@ -234,7 +235,7 @@ private struct TopBar: View {
 extension TopBar {
     fileprivate var title: String {
         if model.mode == .batch { return "批量改名" }
-        return model.root?.lastPathComponent ?? "Sula"
+        return AppModel.title(of: model.roots)
     }
 }
 
@@ -343,8 +344,8 @@ private struct RecentFolders: View {
             Text("最近打开")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Skin.faint)
-            ForEach(model.recentFolders.prefix(4), id: \.self) { url in
-                RecentLink(url: url)
+            ForEach(model.recentFolders.prefix(4), id: \.self) { urls in
+                RecentLink(urls: urls)
             }
         }
     }
@@ -353,14 +354,14 @@ private struct RecentFolders: View {
 /// A folder name as plain text that brightens under the pointer.
 private struct RecentLink: View {
     @Environment(AppModel.self) private var model
-    let url: URL
+    let urls: [URL]
     @State private var hovering = false
 
     var body: some View {
         Button {
-            model.openFolder(url)
+            model.openFolder(urls)
         } label: {
-            Text(url.lastPathComponent)
+            Text(AppModel.title(of: urls))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(hovering ? Color.white : Skin.soft)
                 .lineLimit(1)
@@ -371,7 +372,7 @@ private struct RecentLink: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
-        .help(url.path)
+        .help(urls.map(\.path).joined(separator: "\n"))
     }
 }
 

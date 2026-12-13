@@ -56,6 +56,9 @@ public struct MediaUnit: Identifiable, Sendable {
     public var keepLayout: Bool
     /// The unit is the folder the user picked, so organizing renames that folder itself.
     public var isScanRoot: Bool
+    /// Other folders holding more of the same show, merged into this one: their episodes
+    /// move into `node`, and each is removed once nothing is left in it.
+    public var parts: [DirNode] = []
 
     public var path: String {
         looseFile.map { PathUtil.join(node.path, $0.name) } ?? node.path
@@ -190,6 +193,8 @@ public struct UnitPlan: Identifiable, Sendable {
     public var targetPath: String?
     /// What the agent said about this unit, when it was asked.
     public var advice: Advice?
+    /// The plans this one was merged from, one per folder, kept so they can be split apart again.
+    public var mergedFrom: [UnitPlan] = []
 
     public var id: UUID { unit.id }
 
@@ -208,7 +213,8 @@ public struct UnitPlan: Identifiable, Sendable {
 
     /// The rules could not settle this one, so the agent may be asked.
     public var wantsAdvice: Bool {
-        (status == .uncertain || status == .unmatched) && advice == nil
+        // A merged plan is uncertain only because merging moves files between folders.
+        (status == .uncertain || status == .unmatched) && advice == nil && mergedFrom.isEmpty
     }
 
     public var isExecutable: Bool {

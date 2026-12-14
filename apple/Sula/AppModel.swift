@@ -55,6 +55,8 @@ final class AppModel {
     private var keepApart: Set<UUID> = []
     /// The selection made for the user, replaced freely until they pick one themselves.
     private var autoSelected: UUID?
+    /// Plans the user asked to organize again, so a later change of title keeps doing so.
+    private var refreshing: Set<UUID> = []
 
     /// What the user said the built-in rules got wrong. The words are kept between runs.
     private(set) var rules = Rules(
@@ -224,6 +226,7 @@ final class AppModel {
         selection = nil
         summary = nil
         keepApart = []
+        refreshing = []
         localInfo = [:]
         phase = .scanning
 
@@ -550,10 +553,32 @@ final class AppModel {
     }
 
     /// The user picked a candidate: plan with it and treat it as confirmed.
+    /// An organized folder may be organized again: nothing in it is out of place, so
+    /// only the user can ask.
+    func canReorganize(_ plan: UnitPlan) -> Bool {
+        plan.status == .done && phase == .review && hasKey && results[plan.id] == nil && plan.mergedFrom.isEmpty
+            && Planner.isSettled(plan.unit)
+    }
+
+    /// Looks the folder up again and plans it with its old NFO and artwork set aside.
+    /// Ticked for the user, who just asked for it; the run is still theirs to start.
+    func reorganize(_ id: UUID) {
+        guard let organizer, let plan = plans.first(where: { $0.id == id }), canReorganize(plan) else { return }
+        refreshing.insert(id)
+        Task {
+            let again = await organizer.resolve(plan.unit, choice: plan.match, candidates: plan.candidates, refresh: true)
+            apply(again)
+        }
+    }
+
     func choose(_ candidate: Candidate, for id: UUID) {
         guard let organizer, let plan = plans.first(where: { $0.id == id }) else { return }
+        // Another title for a folder that is already organized: its NFO and artwork are the
+        // old title's, so they are set aside and written anew.
+        let refresh = Planner.isSettled(plan.unit) && (plan.match?.id != candidate.id || refreshing.contains(id))
+        if refresh { refreshing.insert(id) }
         Task {
-            var chosen = await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates)
+            var chosen = await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates, refresh: refresh)
             chosen.mergedFrom = plan.mergedFrom
             apply(chosen)
             if chosen.status == .ready { selectForAttention(after: id) }

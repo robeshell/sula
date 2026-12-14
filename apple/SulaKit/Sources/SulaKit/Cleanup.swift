@@ -29,7 +29,7 @@ public enum Cleanup {
         }
         index(root)
         // A loose movie shares its folder with other things, so only real unit folders are looked at.
-        for unit in Classifier.units(in: rules.pruned(root), rootIsContainer: rootIsContainer) where unit.looseFile == nil {
+        for unit in rules.units(in: root, rootIsContainer: rootIsContainer) where unit.looseFile == nil {
             guard seen.insert(unit.node.path).inserted else { continue }
             collect(nodes[unit.node.path] ?? unit.node, inSampleFolder: false, rules: rules, into: &found)
         }

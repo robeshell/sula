@@ -5,34 +5,44 @@ import Foundation
 public enum Classifier {
     /// - Parameter rootIsContainer: the picked folder holds several things (Downloads, a
     ///   share root, the parent of a single dropped file), so it is never a unit itself.
-    public static func units(in root: DirNode, rootIsContainer: Bool = false) -> [MediaUnit] {
+    /// - Parameter forced: folders the user said what they are, by path: `.show` makes the
+    ///   folder one show whatever its files are called, `.movie` makes each video in it a
+    ///   film of its own. The user's word beats every rule here.
+    public static func units(in root: DirNode, rootIsContainer: Bool = false, forced: [String: MediaKind] = [:]) -> [MediaUnit] {
         var out: [MediaUnit] = []
-        visit(root, depth: 0, isRoot: true, rootIsContainer: rootIsContainer, into: &out)
+        visit(root, depth: 0, isRoot: true, rootIsContainer: rootIsContainer, forced: forced, into: &out)
         return out
     }
 
-    private static func visit(_ node: DirNode, depth: Int, isRoot: Bool, rootIsContainer: Bool, into out: inout [MediaUnit]) {
+    private static func visit(
+        _ node: DirNode, depth: Int, isRoot: Bool, rootIsContainer: Bool, forced: [String: MediaKind], into out: inout [MediaUnit]
+    ) {
         let subdirs = node.dirs.filter { !isExtrasFolder($0.name) }
         let videos = mainVideos(in: node.files)
         let videoSubdirs = subdirs.filter(containsVideo)
         let mayBeUnit = !(isRoot && rootIsContainer)
+        let said = forced[node.path]
 
-        if mayBeUnit {
+        if said == .show, mayBeUnit, !videos.isEmpty || !videoSubdirs.isEmpty {
+            out.append(showUnit(node, isRoot: isRoot))
+            return
+        }
+        if mayBeUnit, said != .movie {
             if videoSubdirs.contains(where: isSeasonFolder) || looksLikeEpisodes(videos, folder: node.name) {
                 out.append(showUnit(node, isRoot: isRoot))
                 return
             }
-            if videos.count == 1, videoSubdirs.isEmpty {
-                out.append(movieUnit(node, video: videos[0], loose: false, isRoot: isRoot))
-                return
-            }
+        }
+        if mayBeUnit, videos.count == 1, videoSubdirs.isEmpty {
+            out.append(movieUnit(node, video: videos[0], loose: false, isRoot: isRoot))
+            return
         }
         for video in videos {
             out.append(movieUnit(node, video: video, loose: true, isRoot: false))
         }
         guard depth < 5 else { return }
         for dir in videoSubdirs {
-            visit(dir, depth: depth + 1, isRoot: false, rootIsContainer: false, into: &out)
+            visit(dir, depth: depth + 1, isRoot: false, rootIsContainer: false, forced: forced, into: &out)
         }
     }
 

@@ -46,3 +46,25 @@ private let shared = DirNode(
     #expect(Cleanup.leftovers(in: node, rules: Rules(keepPaths: ["/r/Film (2010)/x.torrent"])).map(\.kind) == [.advert])
     #expect(Cleanup.leftovers(in: node, rules: Rules(junkWords: ["site.com"], keepWords: ["site.com"])).map(\.kind) == [.torrent])
 }
+
+@Test func theUserCanSayAFolderIsOneShowOrFilmsEach() {
+    // A small plain number after a title reads as a film series; only the user knows better.
+    let folder = DirNode(path: "/r/某短剧", files: [file("某短剧1.mp4"), file("某短剧2.mp4"), file("某短剧3.mp4")])
+    #expect(Classifier.units(in: folder).map(\.kind) == [.movie, .movie, .movie])
+
+    let asShow = Rules(kinds: ["/r/某短剧": .show]).units(in: folder)
+    #expect(asShow.count == 1)
+    #expect(asShow.first?.kind == .show)
+    #expect(asShow.first?.videos.map(\.episode) == [1, 2, 3])
+
+    // And the reverse: numbered files that are films each.
+    let numbered = DirNode(path: "/r/合集", files: [file("01 第一部.mp4"), file("02 第二部.mp4")])
+    #expect(Classifier.units(in: numbered).map(\.kind) == [.show])
+    #expect(Rules(kinds: ["/r/合集": .movie]).units(in: numbered).map(\.kind) == [.movie, .movie])
+}
+
+@Test func aSharedFolderIsNeverOneShowWhateverIsSaid() {
+    let downloads = DirNode(path: "/r/Downloads", files: [file("A (2001).mkv"), file("B (2002).mkv")])
+    let units = Rules(kinds: ["/r/Downloads": .show]).units(in: downloads, rootIsContainer: true)
+    #expect(units.map(\.kind) == [.movie, .movie])
+}

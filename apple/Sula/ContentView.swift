@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var dropTargeted = false
     /// The tiles have keyboard focus, so space opens Quick Look.
     @FocusState private var gridFocused: Bool
+    @State private var confirmingSuggested = false
 
     var body: some View {
         @Bindable var model = model
@@ -114,7 +115,8 @@ struct ContentView: View {
                     if !model.hasKey {
                         KeyNotice()
                     }
-                    section("需要你确认", plans(in: .attention))
+                    if model.plans.count > 12 { filterField }
+                    section("需要你确认", plans(in: .attention), confirmAll: true)
                     section("可以整理", plans(in: .ready))
                     section("已经完好", plans(in: .done))
                 }
@@ -142,20 +144,57 @@ struct ContentView: View {
     }
 
     private func plans(in tray: Tray) -> [UnitPlan] {
-        model.plans.filter { plan in
+        let wanted = model.filter.trimmingCharacters(in: .whitespaces)
+        return model.plans.filter { plan in
+            if !wanted.isEmpty {
+                let names = [PathUtil.name(plan.unit.path), plan.match?.title ?? "", plan.match?.originalTitle ?? ""]
+                guard names.contains(where: { $0.localizedCaseInsensitiveContains(wanted) }) else { return false }
+            }
             switch plan.status {
-            case .uncertain, .unmatched, .conflict, .failed: tray == .attention
-            case .ready, .pending: tray == .ready
-            case .done: tray == .done
+            case .uncertain, .unmatched, .conflict, .failed: return tray == .attention
+            case .ready, .pending: return tray == .ready
+            case .done: return tray == .done
             }
         }
     }
 
-    @ViewBuilder private func section(_ title: String, _ plans: [UnitPlan]) -> some View {
+    private var filterField: some View {
+        @Bindable var model = model
+        return HStack(spacing: 6) {
+            Image(systemName: "line.3.horizontal.decrease").font(.system(size: 11, weight: .semibold)).foregroundStyle(Skin.faint)
+            TextField("筛选片名或文件夹名", text: $model.filter)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+            if !model.filter.isEmpty {
+                Button("清除", systemImage: "xmark.circle.fill") { model.filter = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Skin.faint)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 260, height: 30)
+        .well(cornerRadius: 15)
+        .padding(.top, 6)
+        .padding(.leading, 4)
+    }
+
+    @ViewBuilder private func section(_ title: String, _ plans: [UnitPlan], confirmAll: Bool = false) -> some View {
         if !plans.isEmpty {
             HStack(spacing: 7) {
                 Text(title)
                 Text("\(plans.count)").monospacedDigit().foregroundStyle(.tertiary)
+                if confirmAll, model.suggestedByAI.count > 1 {
+                    Button("确认 AI 建议的 \(model.suggestedByAI.count) 项") { confirmingSuggested = true }
+                        .buttonStyle(ChipButtonStyle(tint: Skin.amber))
+                        .padding(.leading, 8)
+                        .confirmationDialog("确认 AI 建议的 \(model.suggestedByAI.count) 项？", isPresented: $confirmingSuggested) {
+                            Button("全部确认") { model.confirmSuggested() }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("这些卡片的片名是 AI 根据文件名认出来的。确认后它们会被勾选，滑动整理前仍然可以逐个查看或取消。合并文件夹的卡片不在其中。")
+                        }
+                }
             }
             .font(.system(size: 12, weight: .semibold))
             .foregroundStyle(.secondary)

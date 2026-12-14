@@ -35,7 +35,7 @@ struct ContentView: View {
                 return !urls.isEmpty
             }
             guard !urls.isEmpty, model.phase != .executing else { return false }
-            model.openFolder(urls)
+            model.openFolder(urls, adding: true)
             return true
         } isTargeted: {
             dropTargeted = $0

@@ -49,7 +49,11 @@ private struct Folder: View {
                 lean = .zero
             }
         }
-        .onTapGesture { model.selection = plan.id }
+        .onTapGesture {
+            model.selection = plan.id
+            // The card says "点开确认": with the details hidden there would be nothing to see.
+            model.showingInspector = true
+        }
         .contextMenu {
             Button("在 Finder 中显示", systemImage: "folder") { FinderBridge.reveal(model.location(of: plan)) }
             Button("快速查看", systemImage: "eye") {
@@ -199,7 +203,14 @@ private struct Folder: View {
         Binding(
             get: { model.checked.contains(plan.id) },
             set: { isOn in
-                if isOn { model.checked.insert(plan.id) } else { model.checked.remove(plan.id) }
+                // Switching on a card that waits for the user is the same as confirming it.
+                if isOn, plan.status == .uncertain, let match = plan.match {
+                    model.choose(match, for: plan.id)
+                } else if isOn {
+                    model.checked.insert(plan.id)
+                } else {
+                    model.checked.remove(plan.id)
+                }
             })
     }
 }

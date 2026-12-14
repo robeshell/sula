@@ -158,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Folders dropped on the Dock icon, or opened with Sula from Finder.
     func application(_ application: NSApplication, open urls: [URL]) {
-        AppModel.shared.openFolder(urls)
+        AppModel.shared.openFolder(urls, adding: true)
     }
 
     // The Quick Look panel looks for its controller along the responder chain, which

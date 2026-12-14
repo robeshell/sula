@@ -15,9 +15,31 @@ public enum Planner {
         isSettled(unit) && missingEpisodeArt(unit).isEmpty
     }
 
+    /// The NFO and artwork an organized folder holds, as paths: what organizing it again
+    /// sets aside so they can be written anew. Only names Sula itself writes or reads as
+    /// "already there"; a loose film has none of its own.
+    public static func metadata(in unit: MediaUnit) -> [String] {
+        guard unit.looseFile == nil else { return [] }
+        let art = Set(posterNames + fanartNames)
+        var found: [String] = []
+        func walk(_ node: DirNode) {
+            for file in node.files {
+                let (name, ext) = PathUtil.splitExtension(file.name)
+                let lower = name.lowercased()
+                let isNFO = ext.lowercased() == "nfo"
+                let isArt = imageExtensions.contains(ext.lowercased())
+                    && (art.contains(lower) || lower.hasSuffix("-poster") || lower.hasSuffix("-fanart") || lower.hasSuffix("-thumb"))
+                if isNFO || isArt { found.append(PathUtil.join(node.path, file.name)) }
+            }
+            node.dirs.forEach(walk)
+        }
+        walk(unit.node)
+        return found
+    }
+
     /// True when names, NFO and the main poster are in place. A settled show is never
     /// renamed; at most it gets the season posters and episode stills it lacks.
-    static func isSettled(_ unit: MediaUnit) -> Bool {
+    public static func isSettled(_ unit: MediaUnit) -> Bool {
         let files = unit.node.files
         switch unit.kind {
         case .movie:

@@ -169,8 +169,8 @@ public enum Operation: Sendable, Hashable {
     case move(from: String, to: String)
     /// Copies a file or folder; never replaces anything already at `to`.
     case copy(from: String, to: String)
-    /// Moves a leftover file to the Trash. Never part of an organize plan: only the
-    /// separately confirmed cleanup asks for it.
+    /// Moves a file to the Trash: a leftover the user ticked, or the old NFO and artwork
+    /// of a folder the user asked to organize again. Never something a plan adds by itself.
     case trash(String)
     case writeText(path: String, content: String)
     case download(url: URL, path: String)

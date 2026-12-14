@@ -37,7 +37,8 @@ public struct Organizer: Sendable {
     /// - Parameter choice: a candidate the user picked; skips matching and counts as confirmed.
     /// - Parameter confirmed: false when the choice is a suggestion the user has not approved yet.
     public func resolve(
-        _ unit: MediaUnit, choice: Candidate? = nil, candidates: [Candidate] = [], confirmed: Bool = true
+        _ unit: MediaUnit, choice: Candidate? = nil, candidates: [Candidate] = [], confirmed: Bool = true,
+        refresh: Bool = false
     ) async -> UnitPlan {
         var unit = unit
         if let choice, choice.kind != unit.kind {
@@ -94,7 +95,16 @@ public struct Organizer: Sendable {
                 }
             }
 
-            let result = Planner.plan(unit, details: details, episodes: episodes, exists: exists)
+            // Organizing again: the old NFO and artwork go to the Trash first, and the plan
+            // is made as if they were not there, so they are written anew, never overwritten.
+            let stale = refresh ? Planner.metadata(in: unit) : []
+            var planned = unit
+            if !stale.isEmpty { planned.node = Self.without(Set(stale), unit.node) }
+            var result = Planner.plan(planned, details: details, episodes: episodes, exists: exists)
+            if result.conflict == nil, !stale.isEmpty {
+                result.operations = stale.map { .trash($0) } + result.operations
+                result.notes.append("旧的 NFO 和图片共 \(stale.count) 个会移到废纸篓，再重新写入")
+            }
             let status: UnitPlan.Status
             if let conflict = result.conflict {
                 status = .conflict(conflict)
@@ -111,9 +121,16 @@ public struct Organizer: Sendable {
                 unit: unit, status: status, match: best, candidates: match.candidates,
                 operations: result.operations, notes: (notes + result.notes).sorted(), targetPath: result.targetPath)
         } catch {
-            if settled { return UnitPlan(unit: unit, status: .done, notes: ["没有取到季海报和分集剧照"]) }
+            if settled, !refresh { return UnitPlan(unit: unit, status: .done, notes: ["没有取到季海报和分集剧照"]) }
             return UnitPlan(unit: unit, status: .failed(error.localizedDescription), candidates: candidates)
         }
+    }
+
+    private static func without(_ paths: Set<String>, _ node: DirNode) -> DirNode {
+        var out = node
+        out.files = node.files.filter { !paths.contains(PathUtil.join(node.path, $0.name)) }
+        out.dirs = node.dirs.map { without(paths, $0) }
+        return out
     }
 
     public var hasAdvisor: Bool { advisor != nil }

@@ -371,6 +371,11 @@ struct InspectorView: View {
                         .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || !model.hasKey)
                 }
             }
+            if model.canReorganize(plan) {
+                Button("重新整理") { model.reorganize(plan.id) }
+                    .buttonStyle(ChipButtonStyle())
+                    .help("旧的 NFO 和图片移到废纸篓，按 TMDB 重新写入。可以撤销")
+            }
             if let file = model.filmFile(of: plan) {
                 Button("这不是影片…") { notFilm = file }
                     .buttonStyle(.plain)

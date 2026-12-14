@@ -184,6 +184,21 @@ private struct TopBar: View {
             // Room for the window's close, minimize and zoom buttons.
             Color.clear.frame(width: 68, height: 1)
 
+            if model.mode == .organize, model.root != nil {
+                Button {
+                    model.close()
+                } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 13, weight: .bold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Skin.soft)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+                .disabled(model.phase == .executing)
+                .help("回到首页")
+                .accessibilityLabel("回到首页")
+            }
+
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 17, weight: .bold, design: .rounded))

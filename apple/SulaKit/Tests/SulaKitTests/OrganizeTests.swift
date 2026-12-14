@@ -313,6 +313,38 @@ private struct FakeAdvisor: Advisor {
         #expect(!advised.wantsAdvice)
     }
 
+    @Test func aTitleThatFitsSeveralIsNotAPick() async {
+        struct Twins: MetadataProvider {
+            func search(_ query: String, year: Int?, kind: MediaKind) async throws -> [Candidate] {
+                guard query == "Some Show", kind == .show else { return [] }
+                return [2020, 2011].map {
+                    Candidate(id: $0, kind: .show, title: "某剧", originalTitle: "Some Show", year: $0)
+                }
+            }
+            func details(id: Int, kind: MediaKind) async throws -> TitleDetails {
+                TitleDetails(tmdbID: id, kind: .show, title: "某剧", originalTitle: "Some Show", year: id)
+            }
+            func episodes(showID: Int, season: Int) async throws -> [EpisodeInfo] { [] }
+        }
+        let unit = Classifier.units(in: node("/lib", dirs: [node("/lib/Some Show", files: ["Some.Show.S01E01.mkv"])]))[0]
+        let plan = await Organizer(provider: Twins()) { _ in false }.resolve(unit)
+        #expect(plan.status == .uncertain)
+
+        // The agent names no candidate and only repeats the title: that settles nothing.
+        let unsure = FakeAdvisor(advice: Advice(title: "Some Show", reason: "分不清是哪一年的"))
+        let advised = await Organizer(provider: Twins(), advisor: unsure) { _ in false }.advise(plan)
+        #expect(advised.advice?.pickedMatch == false)
+        #expect(advised.advice?.reason == "分不清是哪一年的")
+        #expect(advised.match?.id == plan.match?.id)
+        #expect(!advised.wantsAdvice)
+
+        // Naming one of the candidates is a pick.
+        let sure = FakeAdvisor(advice: Advice(tmdbID: 2011, title: "Some Show", reason: "是 2011 年的"))
+        let picked = await Organizer(provider: Twins(), advisor: sure) { _ in false }.advise(plan)
+        #expect(picked.advice?.pickedMatch == true)
+        #expect(picked.match?.id == 2011)
+    }
+
     @Test func anUnknownTitleOrAFailureLeavesThePlanAlone() async {
         let plan = await unmatched()
         let lost = await Organizer(provider: provider, advisor: FakeAdvisor(advice: Advice(tmdbID: 404, title: "Nothing Like It")))

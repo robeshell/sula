@@ -77,9 +77,11 @@ public enum Cleanup {
     }
 
     private static func collect(_ node: DirNode, inSampleFolder: Bool, into found: inout [Leftover]) {
-        let videoStems = node.files.filter(Classifier.isMainVideo).map { PathUtil.splitExtension($0.name).stem }
+        let mains = Classifier.mainVideos(in: node.files)
+        let videoStems = mains.map { PathUtil.splitExtension($0.name).stem }
+        let largest = mains.map(\.size).max() ?? 0
         for file in node.files {
-            if let kind = kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder) {
+            if let kind = kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder, largestVideo: largest) {
                 found.append(Leftover(path: PathUtil.join(node.path, file.name), size: file.size, kind: kind))
             }
         }
@@ -91,12 +93,16 @@ public enum Cleanup {
         }
     }
 
-    static func kind(of file: FileEntry, videoStems: [String] = [], inSampleFolder: Bool = false) -> Leftover.Kind? {
+    static func kind(
+        of file: FileEntry, videoStems: [String] = [], inSampleFolder: Bool = false, largestVideo: Int64 = 0
+    ) -> Leftover.Kind? {
         let (stem, rawExt) = PathUtil.splitExtension(file.name)
         let ext = rawExt.lowercased()
         if ext == "torrent" { return .torrent }
         if linkExtensions.contains(ext) { return .link }
         if Classifier.isVideo(file.name) {
+            // A clip hundreds of times smaller than the film beside it is the release site's advert.
+            if Classifier.isDwarfed(file, largest: largestVideo) { return saysAdvert(file.name) ? .advert : .sample }
             return inSampleFolder || !Classifier.isMainVideo(file) ? .sample : nil
         }
         guard advertExtensions.contains(ext) else { return nil }
@@ -109,15 +115,20 @@ public enum Cleanup {
         return advertWords.contains(where: name.contains) ? .advert : nil
     }
 
+    static func saysAdvert(_ fileName: String) -> Bool {
+        let name = fileName.precomposedStringWithCompatibilityMapping.lowercased()
+        return advertWords.contains(where: name.contains)
+    }
+
     private static let sampleFolders: Set<String> = ["sample", "samples"]
     private static let linkExtensions: Set<String> = ["url", "website", "webloc", "lnk"]
-    private static let advertExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "txt", "html", "htm", "mht"]
+    private static let advertExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "bmp", "webp", "txt", "html", "htm", "mht", "doc", "docx"]
     private static let artworkNames: Set<String> = [
         "poster", "folder", "cover", "fanart", "backdrop", "banner", "thumb", "logo", "clearart", "clearlogo",
         "landscape", "disc",
     ]
     private static let advertWords = [
-        "www.", "最新地址", "最新网址", "发布页", "发布站", "更多资源", "更多电影", "更多精彩", "更多高清", "扫码", "二维码",
+        "www.", "请访问", "最新地址", "最新网址", "发布页", "发布站", "更多资源", "更多电影", "更多精彩", "更多高清", "扫码", "二维码",
         "公众号", "关注微信", "微信号", "广告", "下载必看", "防失联", "免费电影", "高清电影", "电影天堂",
         "rarbg", "yts.", "yify", "torrentgalaxy", "downloaded from", "visit us",
     ]

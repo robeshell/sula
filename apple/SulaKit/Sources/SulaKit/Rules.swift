@@ -10,10 +10,14 @@ public struct Rules: Sendable, Equatable {
     /// Single files, by path.
     public var junkPaths: Set<String>
     public var keepPaths: Set<String>
+    /// Folders the user said are one show, or films each, by path. Until the app quits.
+    public var kinds: [String: MediaKind]
 
     public init(
-        junkWords: [String] = [], keepWords: [String] = [], junkPaths: Set<String> = [], keepPaths: Set<String> = []
+        junkWords: [String] = [], keepWords: [String] = [], junkPaths: Set<String> = [], keepPaths: Set<String> = [],
+        kinds: [String: MediaKind] = [:]
     ) {
+        self.kinds = kinds
         self.junkWords = junkWords
         self.keepWords = keepWords
         self.junkPaths = junkPaths
@@ -21,6 +25,11 @@ public struct Rules: Sendable, Equatable {
     }
 
     public var isEmpty: Bool { junkWords.isEmpty && keepWords.isEmpty && junkPaths.isEmpty && keepPaths.isEmpty }
+
+    /// The things to organize in a tree, read the way the user said.
+    public func units(in root: DirNode, rootIsContainer: Bool = false) -> [MediaUnit] {
+        Classifier.units(in: pruned(root), rootIsContainer: rootIsContainer, forced: kinds)
+    }
 
     /// The user's "keep this" wins over everything, their own "not a film" included.
     public func keeps(_ path: String) -> Bool {

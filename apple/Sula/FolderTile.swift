@@ -60,6 +60,10 @@ private struct Folder: View {
                 model.selection = plan.id
                 FinderBridge.toggleQuickLook(model.videos(of: plan))
             }
+            if let fix = model.kindCorrection(for: plan) {
+                Divider()
+                Button(fix.title, systemImage: fix.kind == .show ? "tv" : "film") { model.setKind(fix.kind, forFolder: fix.folder) }
+            }
             if let file = model.filmFile(of: plan) {
                 Divider()
                 Button("这不是影片…", systemImage: "nosign") { notFilm = file }

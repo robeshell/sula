@@ -375,6 +375,13 @@ struct InspectorView: View {
                     .buttonStyle(ChipButtonStyle())
                     .help("旧的 NFO 和图片移到废纸篓，按 TMDB 重新写入。可以撤销")
             }
+            if let fix = model.kindCorrection(for: plan) {
+                Button(fix.title) { model.setKind(fix.kind, forFolder: fix.folder) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Skin.soft)
+                    .help(fix.kind == .show ? "把这个文件夹里的视频当成一部剧的各集" : "把这些视频各自当成一部电影")
+            }
             if let file = model.filmFile(of: plan) {
                 Button("这不是影片…") { notFilm = file }
                     .buttonStyle(.plain)

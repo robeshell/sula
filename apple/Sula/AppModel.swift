@@ -35,6 +35,8 @@ final class AppModel {
     private(set) var hasKey: Bool
     private(set) var summary: String?
     var checked: Set<UUID> = []
+    /// Shows only the cards whose name contains this.
+    var filter = ""
     var selection: UUID?
     var notice: Notice?
     var isPickingFolder = false
@@ -233,6 +235,7 @@ final class AppModel {
             checked = []
             results = [:]
             selection = nil
+            filter = ""
             summary = nil
             keepApart = []
             refreshing = []
@@ -329,7 +332,7 @@ final class AppModel {
         let tree = try Scanner.scan(url)
         let container = !isFolder || Scanner.isSharedLocation(url.path)
         return (
-            Classifier.units(in: rules.pruned(tree), rootIsContainer: container),
+            rules.units(in: tree, rootIsContainer: container),
             Cleanup.leftovers(in: tree, rootIsContainer: container, rules: rules), container
         )
     }
@@ -374,6 +377,44 @@ final class AppModel {
         guard plan.unit.kind == .movie, plan.status != .done, phase == .review else { return nil }
         let files = videos(of: plan)
         return files.count == 1 ? files[0] : nil
+    }
+
+    /// What the user may say about how a card's folder was read, when the rules got the
+    /// kind wrong: several films that are really one show, or the reverse.
+    func kindCorrection(for plan: UnitPlan) -> (folder: String, kind: MediaKind, title: String)? {
+        guard phase == .review, plan.status != .done, results[plan.id] == nil, plan.mergedFrom.isEmpty else { return nil }
+        let folder = plan.unit.node.path
+        if plan.unit.looseFile != nil {
+            // A shared place (Downloads, a share's top) is never one show.
+            if containerRoots.contains(folder) { return nil }
+            return (folder, .show, "这个文件夹是一部剧")
+        }
+        if plan.unit.kind == .show, plan.unit.videos.count > 1, plan.unit.videos.allSatisfy({ $0.dir == folder }) {
+            return (folder, .movie, "这些是各自独立的电影")
+        }
+        return nil
+    }
+
+    /// Reads the folder as the user said. Other cards stay as they are.
+    func setKind(_ kind: MediaKind, forFolder folder: String) {
+        rules.kinds[folder] = kind
+        if phase == .review, !roots.isEmpty { open(roots, keeping: true) }
+    }
+
+    /// Cards waiting only for a yes to the title the AI named. Merges are left out:
+    /// they move files between folders and are looked at one by one.
+    var suggestedByAI: [UnitPlan] {
+        plans.filter {
+            $0.status == .uncertain && $0.advice?.pickedMatch == true && $0.match != nil && $0.mergedFrom.isEmpty
+                && !advising.contains($0.id)
+        }
+    }
+
+    /// The user's yes to all of them at once.
+    func confirmSuggested() {
+        for plan in suggestedByAI {
+            if let match = plan.match { choose(match, for: plan.id) }
+        }
     }
 
     /// The file is a leftover, not a film. With `word`, so is every file named like it, from now on.

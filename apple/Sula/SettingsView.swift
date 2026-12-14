@@ -5,6 +5,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var key = ""
     @State private var status: Status = .idle
+    @State private var word = ""
+    @State private var wordIsJunk = true
 
     private enum Status: Equatable {
         case idle
@@ -45,11 +47,46 @@ struct SettingsView: View {
                         .foregroundStyle(.orange)
                 }
             }
+            Section {
+                ForEach(model.rules.junkWords, id: \.self) { rule($0, "算残留") }
+                ForEach(model.rules.keepWords, id: \.self) { rule($0, "留着") }
+                HStack {
+                    TextField("名字里带", text: $word, prompt: Text("网址或站名")).onSubmit(addWord)
+                    Picker("", selection: $wordIsJunk) {
+                        Text("算残留").tag(true)
+                        Text("留着").tag(false)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    Button("添加", action: addWord).disabled(word.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            } header: {
+                Text("记住的规则")
+            } footer: {
+                Text("在卡片上点右键选「这不是影片」，或在残留列表里点「留着」时记下的。文件名里带这些字的，以后都照此处理；重新读取后生效。")
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear { key = model.savedKey }
+    }
+
+    private func rule(_ word: String, _ effect: String) -> some View {
+        HStack {
+            Text(word)
+            Spacer()
+            Text(effect).foregroundStyle(.secondary)
+            Button("删除", systemImage: "minus.circle") { model.forget(word) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+        }
+    }
+
+    private func addWord() {
+        model.remember(word, junk: wordIsJunk)
+        word = ""
     }
 
     @ViewBuilder private var statusView: some View {

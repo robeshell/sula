@@ -10,6 +10,8 @@ struct InspectorView: View {
     /// False for a moment after the selection changes, so the change cards fan out of the folder.
     @State private var fanned = true
     @State private var overviewOpen = false
+    @State private var notFilm: URL?
+    @State private var keeping: Leftover?
 
     var body: some View {
         Group {
@@ -17,10 +19,12 @@ struct InspectorView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         hero(plan)
+                        confirmSection(plan)
                         overviewSection(plan)
                         matchSection(plan)
                         sourcesSection(plan)
                         changesSection(plan)
+                        leftoversSection(plan)
                         notesSection(plan)
                     }
                     .padding(20)
@@ -46,6 +50,127 @@ struct InspectorView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .panel(cornerRadius: 24)
+        .confirmationDialog(
+            "把「\(notFilm?.lastPathComponent ?? "")」算作残留？", isPresented: Binding(get: { notFilm != nil }, set: { if !$0 { notFilm = nil } }),
+            presenting: notFilm
+        ) { file in
+            if let word = Rules.suggestion(for: file.lastPathComponent) {
+                Button("以后名字里带「\(word)」的都算残留") { model.markNotFilm(file, remembering: word) }
+            }
+            Button("只这一个") { model.markNotFilm(file) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("它不会再被当成影片，会列在残留里。文件不会被动。记住的规则可以在设置里删掉。")
+        }
+        .confirmationDialog(
+            "留着「\(keeping.map { PathUtil.name($0.path) } ?? "")」？", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }),
+            presenting: keeping
+        ) { item in
+            if let word = Rules.suggestion(for: PathUtil.name(item.path)) {
+                Button("以后名字里带「\(word)」的都留着") { model.keep(item, remembering: word) }
+            }
+            Button("只这一个") { model.keep(item) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("它不会再列在残留里。记住的规则可以在设置里删掉。")
+        }
+    }
+
+    // MARK: - Confirm
+
+    /// The one decision a card asks for, right under its title: what the AI said, and the button.
+    @ViewBuilder private func confirmSection(_ plan: UnitPlan) -> some View {
+        let advising = model.advising.contains(plan.id)
+        let advice = plan.advice.flatMap { $0.reason.isEmpty ? nil : $0 }
+        let asks = plan.status == .uncertain && plan.match != nil
+        if advising || advice != nil || asks {
+            VStack(alignment: .leading, spacing: 10) {
+                if advising {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("AI 正在看…").font(.system(size: 12)).foregroundStyle(Skin.soft)
+                    }
+                } else if let advice {
+                    // What the AI said. It only suggests: the button below is still the user's.
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: advice.isError ? "exclamationmark.bubble" : "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(advice.isError ? Skin.faint : Skin.amber)
+                        Text(advice.reason)
+                            .font(.system(size: 12))
+                            .foregroundStyle(advice.isError ? Skin.faint : Skin.soft)
+                            .textSelection(.enabled)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.07)))
+                }
+                if asks, let match = plan.match {
+                    Button {
+                        model.choose(match, for: plan.id)
+                    } label: {
+                        Label(plan.mergedFrom.isEmpty ? "就是这一部" : "确认合并", systemImage: "checkmark")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(PillButtonStyle(prominent: true, height: 36))
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+    }
+
+    // MARK: - Leftovers
+
+    /// The download leftovers in this folder, cleaned in the same run when ticked.
+    @ViewBuilder private func leftoversSection(_ plan: UnitPlan) -> some View {
+        let items = model.leftovers(of: plan)
+        if !items.isEmpty {
+            let paths = Set(items.map(\.path))
+            let all = Binding(
+                get: { paths.isSubset(of: model.leftoverChecked) },
+                set: { if $0 { model.leftoverChecked.formUnion(paths) } else { model.leftoverChecked.subtract(paths) } })
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    heading("这个文件夹里的残留 · \(items.count)")
+                    Spacer()
+                    if plan.status != .done {
+                        Toggle("整理时一起清理", isOn: all).toggleStyle(TickStyle()).font(.system(size: 11.5))
+                    }
+                }
+                VStack(spacing: 0) {
+                    ForEach(items) { item in
+                        HStack(spacing: 8) {
+                            Text(PathUtil.name(item.path))
+                                .font(.system(size: 12))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 6)
+                            Text(leftoverLabel(item.kind)).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Skin.faint)
+                            Button("留着") { keeping = item }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Skin.soft)
+                                .help("这个不是残留，不再列出")
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.07)))
+                Text("移到废纸篓，可以撤销。没有勾的不会动。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Skin.faint)
+            }
+        }
+    }
+
+    private func leftoverLabel(_ kind: Leftover.Kind) -> String {
+        switch kind {
+        case .torrent: "种子"
+        case .link: "网址"
+        case .advert: "广告"
+        case .sample: "样片"
+        }
     }
 
     // MARK: - Hero
@@ -195,35 +320,6 @@ struct InspectorView: View {
 
     @ViewBuilder private func matchSection(_ plan: UnitPlan) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if model.advising.contains(plan.id) {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("AI 正在看…").font(.system(size: 12)).foregroundStyle(Skin.soft)
-                }
-            } else if let advice = plan.advice, !advice.reason.isEmpty {
-                // What the agent said. It only suggests: the button below is still the user's.
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: advice.isError ? "exclamationmark.bubble" : "sparkles")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(advice.isError ? Skin.faint : Skin.amber)
-                    Text(advice.reason)
-                        .font(.system(size: 12))
-                        .foregroundStyle(advice.isError ? Skin.faint : Skin.soft)
-                        .textSelection(.enabled)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(0.07)))
-            }
-            if plan.status == .uncertain, let match = plan.match {
-                Button {
-                    model.choose(match, for: plan.id)
-                } label: {
-                    Label(plan.mergedFrom.isEmpty ? "就是这一部" : "确认合并", systemImage: "checkmark")
-                }
-                .buttonStyle(ChipButtonStyle(tint: Skin.amber))
-            }
-
             let others = plan.candidates.filter { $0.id != plan.match?.id || $0.kind != plan.match?.kind }
             if !others.isEmpty {
                 heading("其他候选")
@@ -274,6 +370,13 @@ struct InspectorView: View {
                         .buttonStyle(ChipButtonStyle())
                         .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || !model.hasKey)
                 }
+            }
+            if let file = model.filmFile(of: plan) {
+                Button("这不是影片…") { notFilm = file }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Skin.soft)
+                    .help("广告、样片之类：不再当成影片，列到残留里")
             }
         }
     }

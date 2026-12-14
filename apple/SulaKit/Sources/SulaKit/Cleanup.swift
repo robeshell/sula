@@ -19,35 +19,56 @@ public struct Leftover: Identifiable, Sendable, Hashable {
 /// Finds leftovers inside movie and show folders. It only points them out: nothing is
 /// selected for the user, and removing them is a separate, confirmed step.
 public enum Cleanup {
-    public static func leftovers(in root: DirNode, rootIsContainer: Bool = false) -> [Leftover] {
+    public static func leftovers(in root: DirNode, rootIsContainer: Bool = false, rules: Rules = Rules()) -> [Leftover] {
         var seen = Set<String>()
         var found: [Leftover] = []
+        var nodes: [String: DirNode] = [:]
+        func index(_ node: DirNode) {
+            nodes[node.path] = node
+            node.dirs.forEach(index)
+        }
+        index(root)
         // A loose movie shares its folder with other things, so only real unit folders are looked at.
-        for unit in Classifier.units(in: root, rootIsContainer: rootIsContainer) where unit.looseFile == nil {
+        for unit in Classifier.units(in: rules.pruned(root), rootIsContainer: rootIsContainer) where unit.looseFile == nil {
             guard seen.insert(unit.node.path).inserted else { continue }
-            collect(unit.node, inSampleFolder: false, into: &found)
+            collect(nodes[unit.node.path] ?? unit.node, inSampleFolder: false, rules: rules, into: &found)
         }
         // Folders with no video left in them and nothing but leftovers, such as a season
         // folder a merge moved the episodes out of: cleaning them up empties them.
         func spare(_ node: DirNode, isRoot: Bool) {
             if seen.contains(node.path) { return }
-            if !(isRoot && rootIsContainer), let junk = onlyLeftovers(node) {
+            if !(isRoot && rootIsContainer), let junk = onlyLeftovers(node, rules: rules) {
                 found += junk
                 return
             }
             node.dirs.forEach { spare($0, isRoot: false) }
         }
         spare(root, isRoot: true)
+        // What the user called a leftover is one wherever it sits, a shared folder included.
+        if !rules.isEmpty {
+            var listed = Set(found.map(\.path))
+            func named(_ node: DirNode) {
+                for file in node.files {
+                    let path = PathUtil.join(node.path, file.name)
+                    if rules.isJunk(path), listed.insert(path).inserted {
+                        found.append(Leftover(path: path, size: file.size, kind: .advert))
+                    }
+                }
+                node.dirs.forEach(named)
+            }
+            named(root)
+        }
         return found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
     /// Every file under the folder when all of them are leftovers, else nil.
-    private static func onlyLeftovers(_ node: DirNode) -> [Leftover]? {
+    private static func onlyLeftovers(_ node: DirNode, rules: Rules) -> [Leftover]? {
         var found: [Leftover] = []
         func walk(_ node: DirNode) -> Bool {
             for file in node.files {
-                guard let kind = kind(of: file) else { return false }
-                found.append(Leftover(path: PathUtil.join(node.path, file.name), size: file.size, kind: kind))
+                let path = PathUtil.join(node.path, file.name)
+                guard let kind = rules.isJunk(path) ? .advert : rules.keeps(path) ? nil : kind(of: file) else { return false }
+                found.append(Leftover(path: path, size: file.size, kind: kind))
             }
             return node.dirs.allSatisfy(walk)
         }
@@ -76,20 +97,22 @@ public enum Cleanup {
         return out
     }
 
-    private static func collect(_ node: DirNode, inSampleFolder: Bool, into found: inout [Leftover]) {
-        let mains = Classifier.mainVideos(in: node.files)
+    private static func collect(_ node: DirNode, inSampleFolder: Bool, rules: Rules, into found: inout [Leftover]) {
+        let mains = Classifier.mainVideos(in: node.files.filter { !rules.isJunk(PathUtil.join(node.path, $0.name)) })
         let videoStems = mains.map { PathUtil.splitExtension($0.name).stem }
         let largest = mains.map(\.size).max() ?? 0
         for file in node.files {
-            if let kind = kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder, largestVideo: largest) {
-                found.append(Leftover(path: PathUtil.join(node.path, file.name), size: file.size, kind: kind))
-            }
+            let path = PathUtil.join(node.path, file.name)
+            if rules.keeps(path) { continue }
+            let kind = rules.isJunk(path)
+                ? .advert : kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder, largestVideo: largest)
+            if let kind { found.append(Leftover(path: path, size: file.size, kind: kind)) }
         }
         for dir in node.dirs {
             let isSample = sampleFolders.contains(dir.name.lowercased())
             // Extras, featurettes and the like are the user's; only sample folders are looked into.
             if Classifier.isExtrasFolder(dir.name), !isSample { continue }
-            collect(dir, inSampleFolder: inSampleFolder || isSample, into: &found)
+            collect(dir, inSampleFolder: inSampleFolder || isSample, rules: rules, into: &found)
         }
     }
 

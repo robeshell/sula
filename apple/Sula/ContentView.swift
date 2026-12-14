@@ -53,7 +53,9 @@ struct ContentView: View {
             Button("整理") { model.execute() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("会按方案改名、移动，并写入缺少的 NFO 和图片。已有的文件不会被覆盖，整理后可以撤销。")
+            Text(
+                "会按方案改名、移动，并写入缺少的 NFO 和图片。已有的文件不会被覆盖，整理后可以撤销。"
+                    + (model.leftoversWithRun.isEmpty ? "" : "勾了一起清理的 \(model.leftoversWithRun.count) 个残留会移到废纸篓。"))
         }
         .sheet(isPresented: $model.isShowingCleanup) {
             CleanupView().environment(model)
@@ -393,7 +395,7 @@ private struct Dock: View {
                 .help("把上一次整理的改动改回原样")
 
                 SlideToConfirm(
-                    title: model.executableCount > 0 ? "滑动整理 \(model.executableCount) 项" : "没有可整理的项目",
+                    title: model.runTitle,
                     isEnabled: model.canRun, isBusy: model.phase == .executing,
                     action: { model.execute() }, fallback: run)
             }

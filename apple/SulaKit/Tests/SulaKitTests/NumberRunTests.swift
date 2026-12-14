@@ -80,3 +80,33 @@ func episodeCountsAreNotPartOfTheTitle(name: String, title: String, count: Int) 
     #expect(NumberRun.episodes(in: ["01.mp4", "90.mp4"]) == nil)
     #expect(NumberRun.episodes(in: ["51.mp4", "52.mp4", "54.mp4"]) == ["51.mp4": 51, "52.mp4": 52, "54.mp4": 54])
 }
+
+@Test func advertClipsBesideAFilmAreLeftoversNotFilms() {
+    let name = "【高清影视之家发布 www.HDBTHD.com】春宵苦短,少女前进吧！[简繁英字幕].The.Night.is.Short.Walk.on.Girl.2017.1080p.BluRay.DDP5.1.x265-MOMOHD"
+    let film = "The.Night.is.Short.Walk.on.Girl.2017.1080p.BluRay.DDP5.1.x265-MOMOHD.mkv"
+    let node = DirNode(
+        path: "/r/" + name,
+        files: [
+            FileEntry(name: "AFAF.torrent", size: 26_000),
+            FileEntry(name: "【更多无水印蓝光电影请访问 www.HDBTHD.com】.DOC", size: 289_000),
+            FileEntry(name: "【更多无水印蓝光原盘请访问 www.HDBTHD.com】.MP4", size: 289_000),
+            FileEntry(name: "【更多无水印高清电影请访问 www.HDBTHD.com】.MKV", size: 622_000),
+            FileEntry(name: film, size: 9_100_000_000),
+        ])
+    let units = Classifier.units(in: node)
+    #expect(units.count == 1)
+    #expect(units.first?.kind == .movie)
+    #expect(units.first?.looseFile == nil)
+    #expect(units.first?.videos.map(\.name) == [film])
+    #expect(units.first?.query.year == 2017)
+    let kinds = Cleanup.leftovers(in: node).map(\.kind)
+    #expect(kinds.count == 4)
+    #expect(kinds.filter { $0 == .advert }.count == 3)
+    #expect(kinds.filter { $0 == .torrent }.count == 1)
+}
+
+@Test func shortEpisodesAreNotMistakenForAdverts() {
+    let files = [FileEntry(name: "Show 01.mkv", size: 40_000_000), FileEntry(name: "Show 02.mkv", size: 45_000_000),
+        FileEntry(name: "Show 03.mkv", size: 400_000_000)]
+    #expect(Classifier.mainVideos(in: files).count == 3)
+}

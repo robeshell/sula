@@ -13,7 +13,7 @@ public enum Classifier {
 
     private static func visit(_ node: DirNode, depth: Int, isRoot: Bool, rootIsContainer: Bool, into out: inout [MediaUnit]) {
         let subdirs = node.dirs.filter { !isExtrasFolder($0.name) }
-        let videos = node.files.filter(isMainVideo)
+        let videos = mainVideos(in: node.files)
         let videoSubdirs = subdirs.filter(containsVideo)
         let mayBeUnit = !(isRoot && rootIsContainer)
 
@@ -48,7 +48,7 @@ public enum Classifier {
         case .show:
             other = showUnit(unit.node, isRoot: unit.isScanRoot)
         case .movie:
-            let videos = unit.node.files.filter(isMainVideo)
+            let videos = mainVideos(in: unit.node.files)
             guard videos.count == 1, unit.videos.count == 1 else { return nil }
             other = movieUnit(unit.node, video: videos[0], loose: false, isRoot: unit.isScanRoot)
         }
@@ -85,7 +85,7 @@ public enum Classifier {
         var videos: [VideoFile] = []
 
         func collect(_ dir: DirNode, season dirSeason: Int?) {
-            let mains = dir.files.filter(isMainVideo)
+            let mains = mainVideos(in: dir.files)
             // Names that only make sense together: `001.mp4`, `01 标题.mp4`.
             let run = NumberRun.episodes(in: mains.map(\.name), filmsToo: true) ?? [:]
             for file in mains {
@@ -127,6 +127,22 @@ public enum Classifier {
         return !isSample
     }
 
+    /// The folder's real videos: not samples, and not the tiny clips a release site drops
+    /// beside the film (`【更多高清电影请访问 www…】.mp4`, a few hundred KB next to 9 GB).
+    static func mainVideos(in files: [FileEntry]) -> [FileEntry] {
+        let videos = files.filter(isMainVideo)
+        let largest = videos.map(\.size).max() ?? 0
+        return videos.filter { !isDwarfed($0, largest: largest) }
+    }
+
+    /// Too small to be a film or an episode next to the folder's largest video. Episodes
+    /// of one show are close in size; an advert clip is hundreds of times smaller.
+    static func isDwarfed(_ file: FileEntry, largest: Int64) -> Bool {
+        guard file.size > 0, file.size < 100 * 1024 * 1024 else { return false }
+        if file.size * 50 < largest { return true }
+        return file.size * 10 < largest && Cleanup.saysAdvert(file.name)
+    }
+
     static func isExtrasFolder(_ name: String) -> Bool {
         extrasFolders.contains(name.lowercased())
     }
@@ -163,7 +179,7 @@ public enum Classifier {
     }
 
     private static func containsVideo(_ node: DirNode) -> Bool {
-        node.files.contains(where: isMainVideo)
+        !mainVideos(in: node.files).isEmpty
             || node.dirs.contains { !isExtrasFolder($0.name) && containsVideo($0) }
     }
 

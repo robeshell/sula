@@ -22,6 +22,7 @@ private struct Folder: View {
     @State private var hovering = false
     /// Pointer position over the tile, -1…1 on each axis.
     @State private var lean = CGSize.zero
+    @State private var notFilm: URL?
 
     private var isSelected: Bool { model.selection == plan.id }
     private var result: Executor.UnitResult? { model.results[plan.id] }
@@ -55,6 +56,22 @@ private struct Folder: View {
                 model.selection = plan.id
                 FinderBridge.toggleQuickLook(model.videos(of: plan))
             }
+            if let file = model.filmFile(of: plan) {
+                Divider()
+                Button("这不是影片…", systemImage: "nosign") { notFilm = file }
+            }
+        }
+        .confirmationDialog(
+            "把「\(notFilm?.lastPathComponent ?? "")」算作残留？", isPresented: Binding(get: { notFilm != nil }, set: { if !$0 { notFilm = nil } }),
+            presenting: notFilm
+        ) { file in
+            if let word = Rules.suggestion(for: file.lastPathComponent) {
+                Button("以后名字里带「\(word)」的都算残留") { model.markNotFilm(file, remembering: word) }
+            }
+            Button("只这一个") { model.markNotFilm(file) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("它不会再被当成影片，会列在「残留」里。文件不会被动，清理仍然要你单独确认。记住的规则可以在设置里删掉。")
         }
         .animation(.spring(duration: 0.4, bounce: 0.25), value: hovering)
         .animation(.spring(duration: 0.35), value: lean)

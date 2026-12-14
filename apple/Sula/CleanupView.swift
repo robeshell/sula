@@ -7,6 +7,7 @@ struct CleanupView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirming = false
+    @State private var keeping: Leftover?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -55,6 +56,18 @@ struct CleanupView: View {
             .padding(.vertical, 14)
         }
         .frame(width: 620, height: 460)
+        .confirmationDialog(
+            "留着「\(keeping.map { PathUtil.name($0.path) } ?? "")」？", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }),
+            presenting: keeping
+        ) { item in
+            if let word = Rules.suggestion(for: PathUtil.name(item.path)) {
+                Button("以后名字里带「\(word)」的都留着") { model.keep(item, remembering: word) }
+            }
+            Button("只这一个") { model.keep(item) }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("它不会再列在残留里。记住的规则可以在设置里删掉。")
+        }
         .background(Skin.base)
         .preferredColorScheme(.dark)
         .confirmationDialog("把 \(count) 个文件移到废纸篓？", isPresented: $confirming) {
@@ -83,7 +96,20 @@ struct CleanupView: View {
             set: { isOn in
                 if isOn { model.leftoverChecked.insert(item.path) } else { model.leftoverChecked.remove(item.path) }
             })
-        return Toggle(isOn: isOn) {
+        return HStack(spacing: 12) {
+            toggle(item, isOn: isOn)
+            Button("留着") { keeping = item }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Skin.soft)
+                .help("这个不是残留，不再列出")
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 46)
+    }
+
+    private func toggle(_ item: Leftover, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(PathUtil.name(item.path))
@@ -111,8 +137,6 @@ struct CleanupView: View {
             }
         }
         .toggleStyle(TickStyle())
-        .padding(.horizontal, 20)
-        .frame(height: 46)
     }
 
     private func label(_ kind: Leftover.Kind) -> String {

@@ -53,6 +53,13 @@ final class AppModel {
     private var containerRoots: Set<String> = []
     /// Merged plans the user split apart: their folders are not merged again until read anew.
     private var keepApart: Set<UUID> = []
+    /// The selection made for the user, replaced freely until they pick one themselves.
+    private var autoSelected: UUID?
+
+    /// What the user said the built-in rules got wrong. The words are kept between runs.
+    private(set) var rules = Rules(
+        junkWords: UserDefaults.standard.stringArray(forKey: "junkWords") ?? [],
+        keepWords: UserDefaults.standard.stringArray(forKey: "keepWords") ?? [])
 
     /// Units the agent is being asked about right now.
     private(set) var advising: Set<UUID> = []
@@ -140,6 +147,42 @@ final class AppModel {
         plans.first { $0.id == selection }
     }
 
+    /// The leftovers inside this plan's own folder. A loose film shares its folder, so it has none.
+    func leftovers(of plan: UnitPlan) -> [Leftover] {
+        guard plan.unit.looseFile == nil else { return [] }
+        let folder = currentPath(plan.unit.node.path, in: plan) + "/"
+        return leftovers.filter { $0.path.hasPrefix(folder) }
+    }
+
+    /// Ticked leftovers that go with the next run: those in the folders being organized.
+    var leftoversWithRun: [Leftover] {
+        plans.filter { checked.contains($0.id) && $0.isExecutable }
+            .flatMap(leftovers(of:))
+            .filter { leftoverChecked.contains($0.path) }
+    }
+
+    var runTitle: String {
+        guard executableCount > 0 else { return "没有可整理的项目" }
+        let junk = leftoversWithRun.count
+        return junk > 0 ? "滑动整理 \(executableCount) 项，清理 \(junk) 个残留" : "滑动整理 \(executableCount) 项"
+    }
+
+    /// Shows something as soon as there is something: the first plan that needs the user,
+    /// else the first. Leaves a selection the user made alone.
+    private func selectForAttention(after id: UUID? = nil) {
+        func needsUser(_ plan: UnitPlan) -> Bool { plan.status == .uncertain || plan.status == .unmatched }
+        if let id {
+            // Confirmed one: on to the next that needs confirming, if any.
+            guard selection == id, let index = plans.firstIndex(where: { $0.id == id }) else { return }
+            let next = plans[(index + 1)...].first(where: needsUser) ?? plans[..<index].first(where: needsUser)
+            if let next { selection = next.id }
+            return
+        }
+        guard selection == nil || selection == autoSelected else { return }
+        autoSelected = (plans.first(where: needsUser) ?? plans.first)?.id
+        selection = autoSelected
+    }
+
     var executableCount: Int {
         plans.filter { checked.contains($0.id) && $0.isExecutable }.count
     }
@@ -188,9 +231,10 @@ final class AppModel {
         leftoverChecked = []
         leftoverErrors = [:]
 
+        let rules = rules
         work = Task {
             let outcomes = await Task.detached(priority: .userInitiated) {
-                urls.map { url in Result { try Self.read(url) } }
+                urls.map { url in Result { try Self.read(url, rules: rules) } }
             }.value
             guard !Task.isCancelled else { return }
             var units: [MediaUnit] = []
@@ -223,18 +267,20 @@ final class AppModel {
             leftovers = junk
             plans = units.map(Organizer.initialPlan)
             phase = .review
+            selectForAttention()
             await resolvePending()
+            selectForAttention()
         }
     }
 
     /// One opened folder or file: the things to organize in it and its download leftovers.
-    nonisolated private static func read(_ url: URL) throws -> (units: [MediaUnit], leftovers: [Leftover], isContainer: Bool) {
+    nonisolated private static func read(_ url: URL, rules: Rules) throws -> (units: [MediaUnit], leftovers: [Leftover], isContainer: Bool) {
         let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let tree = try Scanner.scan(url)
         let container = !isFolder || Scanner.isSharedLocation(url.path)
         return (
-            Classifier.units(in: tree, rootIsContainer: container),
-            Cleanup.leftovers(in: tree, rootIsContainer: container), container
+            Classifier.units(in: rules.pruned(tree), rootIsContainer: container),
+            Cleanup.leftovers(in: tree, rootIsContainer: container, rules: rules), container
         )
     }
 
@@ -271,6 +317,53 @@ final class AppModel {
         leftoverErrors = [:]
     }
 
+    // MARK: - Corrections
+
+    /// The file behind a card the user may call "not a film": a film's single video.
+    func filmFile(of plan: UnitPlan) -> URL? {
+        guard plan.unit.kind == .movie, plan.status != .done, phase == .review else { return nil }
+        let files = videos(of: plan)
+        return files.count == 1 ? files[0] : nil
+    }
+
+    /// The file is a leftover, not a film. With `word`, so is every file named like it, from now on.
+    func markNotFilm(_ file: URL, remembering word: String? = nil) {
+        if let word { remember(word, junk: true) } else { rules.junkPaths.insert(file.path) }
+        rules.keepPaths.remove(file.path)
+        reload()
+    }
+
+    /// The file is not a leftover. With `word`, neither is any file named like it, from now on.
+    func keep(_ item: Leftover, remembering word: String? = nil) {
+        let wasNamed = rules.isJunk(item.path)
+        if let word { remember(word, junk: false) } else { rules.keepPaths.insert(item.path) }
+        rules.junkPaths.remove(item.path)
+        leftovers.removeAll { $0.path == item.path }
+        leftoverChecked.remove(item.path)
+        // A file called "not a film" earlier and kept now is a film again.
+        if wasNamed { reload() }
+    }
+
+    func remember(_ word: String, junk: Bool) {
+        let word = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty else { return }
+        rules.junkWords.removeAll { $0.caseInsensitiveCompare(word) == .orderedSame }
+        rules.keepWords.removeAll { $0.caseInsensitiveCompare(word) == .orderedSame }
+        if junk { rules.junkWords.append(word) } else { rules.keepWords.append(word) }
+        saveRules()
+    }
+
+    func forget(_ word: String) {
+        rules.junkWords.removeAll { $0 == word }
+        rules.keepWords.removeAll { $0 == word }
+        saveRules()
+    }
+
+    private func saveRules() {
+        UserDefaults.standard.set(rules.junkWords, forKey: "junkWords")
+        UserDefaults.standard.set(rules.keepWords, forKey: "keepWords")
+    }
+
     // MARK: - Cleanup
 
     /// Reads the folder again for leftovers: organizing renames folders, so the list
@@ -279,9 +372,12 @@ final class AppModel {
         guard !roots.isEmpty else { return }
         let roots = roots
         let containers = containerRoots
+        let rules = rules
         let found = await Task.detached {
             roots.flatMap { root in
-                (try? Scanner.scan(root)).map { Cleanup.leftovers(in: $0, rootIsContainer: containers.contains(root.path)) } ?? []
+                (try? Scanner.scan(root)).map {
+                    Cleanup.leftovers(in: $0, rootIsContainer: containers.contains(root.path), rules: rules)
+                } ?? []
             }
         }.value
         guard self.roots == roots else { return }
@@ -460,6 +556,7 @@ final class AppModel {
             var chosen = await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates)
             chosen.mergedFrom = plan.mergedFrom
             apply(chosen)
+            if chosen.status == .ready { selectForAttention(after: id) }
             await mergeShows()
         }
     }
@@ -484,19 +581,30 @@ final class AppModel {
         let others = roots.dropFirst().map(\.path)
         let selected = plans.filter { checked.contains($0.id) && $0.isExecutable }
         guard !selected.isEmpty else { return }
+        // Ticked leftovers in those folders go first, in the same run: one undo brings
+        // back both, and the folder is renamed without them.
+        let junk = leftoversWithRun
+        let junkIDs = Set(junk.map { _ in UUID() })
+        let junkSteps = zip(junkIDs, junk).map { Executor.Step(id: $0, operations: [.trash($1.path)]) }
         phase = .executing
         summary = nil
         let store = store
 
         Task {
-            let run = await Executor(store: store).run(selected, root: root.path, otherRoots: others) { [weak self] result in
-                await self?.record(result)
+            let steps = junkSteps + selected.map { Executor.Step(id: $0.id, operations: $0.operations) }
+            let run = await Executor(store: store).run(steps: steps, root: root.path, otherRoots: others) { [weak self] result in
+                if !junkIDs.contains(result.id) { await self?.record(result) }
             }
             if !run.journal.entries.isEmpty { lastJournal = run.journal }
-            let failed = run.results.filter { !$0.succeeded }.count
-            let succeeded = run.results.count - failed
-            summary = failed == 0 ? "已整理 \(succeeded) 项" : "已整理 \(succeeded) 项，\(failed) 项没有完成"
-            followRenamedRoots(selected, run.results)
+            let organized = run.results.filter { !junkIDs.contains($0.id) }
+            let failed = organized.filter { !$0.succeeded }.count
+            let succeeded = organized.count - failed
+            let cleaned = run.results.filter { junkIDs.contains($0.id) && $0.succeeded }.count
+            var told = failed == 0 ? "已整理 \(succeeded) 项" : "已整理 \(succeeded) 项，\(failed) 项没有完成"
+            if cleaned > 0 { told += "，清理了 \(cleaned) 个残留" }
+            if cleaned < junk.count { told += "，\(junk.count - cleaned) 个残留没有动" }
+            summary = told
+            followRenamedRoots(selected, organized)
             phase = .review
             await refreshLeftovers()
         }

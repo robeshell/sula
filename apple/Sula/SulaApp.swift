@@ -44,6 +44,9 @@ private struct SulaCommands: Commands {
             Button("重新读取") { model.reload() }
                 .keyboardShortcut("r")
                 .disabled(!organizing || model.root == nil || model.phase != .review)
+            Button("回到首页") { model.close() }
+                .keyboardShortcut("[")
+                .disabled(!organizing || model.root == nil || model.phase == .executing)
         }
 
         CommandMenu("整理") {

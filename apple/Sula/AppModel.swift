@@ -202,10 +202,16 @@ final class AppModel {
 
     /// A folder the user asked for, from the menu, the Dock or a drop: shows it in
     /// the organize view whichever view was showing.
-    func openFolder(_ urls: [URL]) {
+    /// - Parameter adding: dropped in rather than picked: joins what is already open,
+    ///   so the cards being worked on stay as they are.
+    func openFolder(_ urls: [URL], adding: Bool = false) {
         guard phase != .executing, !batch.isRunning, !urls.isEmpty else { return }
         mode = .organize
-        open(urls)
+        if adding, phase == .review, !roots.isEmpty {
+            open(roots + urls, keeping: true)
+        } else {
+            open(urls)
+        }
     }
 
     /// Reads the open folders again, for files that arrived or changed since.
@@ -214,25 +220,29 @@ final class AppModel {
         open(roots)
     }
 
-    func open(_ urls: [URL]) {
+    /// - Parameter keeping: read the folders again without starting over: a card whose
+    ///   files are as they were keeps its match, its confirmation and its tick.
+    func open(_ urls: [URL], keeping: Bool = false) {
         guard phase != .executing else { return }
         let urls = Self.outermost(urls)
         guard !urls.isEmpty else { return }
         work?.cancel()
         roots = urls
-        plans = []
-        checked = []
-        results = [:]
-        selection = nil
-        summary = nil
-        keepApart = []
-        refreshing = []
-        localInfo = [:]
-        phase = .scanning
+        if !keeping {
+            plans = []
+            checked = []
+            results = [:]
+            selection = nil
+            summary = nil
+            keepApart = []
+            refreshing = []
+            localInfo = [:]
+            phase = .scanning
 
-        leftovers = []
-        leftoverChecked = []
-        leftoverErrors = [:]
+            leftovers = []
+            leftoverChecked = []
+            leftoverErrors = [:]
+        }
 
         let rules = rules
         work = Task {
@@ -258,6 +268,7 @@ final class AppModel {
             }
             guard !readable.isEmpty else {
                 roots = []
+                plans = []
                 phase = .idle
                 notice = Notice(title: "无法读取这个位置", message: failures.joined(separator: "\n"))
                 return
@@ -268,11 +279,47 @@ final class AppModel {
             roots = readable
             containerRoots = containers
             leftovers = junk
-            plans = units.map(Organizer.initialPlan)
+            leftoverChecked.formIntersection(junk.map(\.path))
+            plans = keeping ? carriedOver(to: units) : units.map(Organizer.initialPlan)
+            let ids = Set(plans.map(\.id))
+            checked.formIntersection(ids)
+            results = results.filter { ids.contains($0.key) }
+            if let selection, !ids.contains(selection) { self.selection = nil }
             phase = .review
             selectForAttention()
             await resolvePending()
             selectForAttention()
+        }
+    }
+
+    /// What a unit is on disk, whatever it was read as: its place and its videos.
+    private static func key(_ unit: MediaUnit) -> String {
+        ([unit.path] + unit.videos.map(\.path).sorted()).joined(separator: "\n")
+    }
+
+    /// The plans for a fresh reading of the folders, reusing the ones already made where
+    /// the files are unchanged. Anything that ran is read anew: its files have moved.
+    private func carriedOver(to units: [MediaUnit]) -> [UnitPlan] {
+        let fresh = Set(units.map(Self.key))
+        var single: [String: UnitPlan] = [:]
+        var merged: [String: UnitPlan] = [:]
+        var absorbed = Set<String>()
+        for plan in plans where results[plan.id] == nil {
+            if plan.mergedFrom.isEmpty {
+                single[Self.key(plan.unit)] = plan
+                continue
+            }
+            // A merged plan stands only while every folder it merged is still as it was.
+            let parts = plan.mergedFrom.map { Self.key($0.unit) }
+            guard fresh.isSuperset(of: parts), let first = units.first(where: { parts.contains(Self.key($0)) }) else { continue }
+            merged[Self.key(first)] = plan
+            absorbed.formUnion(parts)
+        }
+        return units.compactMap { unit in
+            let key = Self.key(unit)
+            if let plan = merged[key] { return plan }
+            if absorbed.contains(key) { return nil }
+            return single[key] ?? Organizer.initialPlan(unit)
         }
     }
 
@@ -333,7 +380,7 @@ final class AppModel {
     func markNotFilm(_ file: URL, remembering word: String? = nil) {
         if let word { remember(word, junk: true) } else { rules.junkPaths.insert(file.path) }
         rules.keepPaths.remove(file.path)
-        reload()
+        if phase == .review, !roots.isEmpty { open(roots, keeping: true) }
     }
 
     /// The file is not a leftover. With `word`, neither is any file named like it, from now on.
@@ -344,7 +391,7 @@ final class AppModel {
         leftovers.removeAll { $0.path == item.path }
         leftoverChecked.remove(item.path)
         // A file called "not a film" earlier and kept now is a film again.
-        if wasNamed { reload() }
+        if wasNamed, phase == .review, !roots.isEmpty { open(roots, keeping: true) }
     }
 
     func remember(_ word: String, junk: Bool) {

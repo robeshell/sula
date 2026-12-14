@@ -113,7 +113,6 @@ struct InspectorView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(PillButtonStyle(prominent: true, height: 36))
-                    .keyboardShortcut(.defaultAction)
                 }
             }
         }

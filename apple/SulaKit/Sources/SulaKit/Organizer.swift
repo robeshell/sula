@@ -149,8 +149,14 @@ public struct Organizer: Sendable {
             if pick == nil, !advice.title.isEmpty {
                 let query = ParsedName(title: advice.title, year: advice.year)
                 let found = try await Matcher.match(query, kind: plan.unit.kind, provider: provider)
-                pick = found.best
                 candidates += found.candidates.filter { new in !candidates.contains { $0.id == new.id } }
+                // A title that fits several entries is not a pick: the agent named no
+                // candidate, so the first search result would be the app's guess, not its.
+                if found.confident {
+                    pick = found.best
+                } else {
+                    plan.candidates = Array(candidates.prefix(12))
+                }
             }
             guard let pick else { return plan }
             advice.pickedMatch = true

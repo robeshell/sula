@@ -109,6 +109,20 @@ import Testing
 }
 
 @Suite struct BatchRenameOnDiskTests {
+    @Test func aBatchRunIsStillKnownAfterARelaunch() async throws {
+        let box = try Sandbox()
+        try box.add("in/a.txt", "a")
+        let store = JournalStore(directory: box.url("journal"))
+        let step = Executor.Step(id: UUID(), operations: [.move(from: box.url("in/a.txt").path, to: box.url("in/b.txt").path)])
+        _ = await Executor(store: store).run(steps: [step], root: box.url("in").path, batch: true)
+        #expect(store.latest()?.batch == true)
+
+        let other = JournalStore(directory: box.url("journal2"))
+        let back = Executor.Step(id: UUID(), operations: [.move(from: box.url("in/b.txt").path, to: box.url("in/a.txt").path)])
+        _ = await Executor(store: other).run(steps: [back], root: box.url("in").path)
+        #expect(other.latest()?.batch == nil)
+    }
+
     @Test func renamesCopiesAndUndoesWithoutOverwriting() async throws {
         let box = try Sandbox()
         try box.add("in/IMG_1.jpg", "one")

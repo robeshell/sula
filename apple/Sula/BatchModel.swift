@@ -117,7 +117,7 @@ final class BatchModel {
         summary = nil
 
         Task {
-            let run = await Executor().run(steps: steps, root: PathUtil.parent(first.item.path))
+            let run = await Executor().run(steps: steps, root: PathUtil.parent(first.item.path), batch: true)
             var failures: [UUID: String] = [:]
             for result in run.results {
                 if let error = result.error { failures[result.id] = error }

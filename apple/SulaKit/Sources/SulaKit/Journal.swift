@@ -27,13 +27,15 @@ public struct Journal: Codable, Sendable, Identifiable {
     public var otherRoots: [String]?
     public var entries: [JournalEntry]
     public var undone: Bool
+    /// True for a batch rename: its folder is not one the organize list had open.
+    public var batch: Bool?
 
     /// Every folder that was open for the run.
     public var roots: [String] { [root] + (otherRoots ?? []) }
 
     public init(
         id: UUID = UUID(), date: Date = Date(), root: String, otherRoots: [String]? = nil, entries: [JournalEntry] = [],
-        undone: Bool = false
+        undone: Bool = false, batch: Bool? = nil
     ) {
         self.id = id
         self.date = date
@@ -41,6 +43,7 @@ public struct Journal: Codable, Sendable, Identifiable {
         self.otherRoots = otherRoots
         self.entries = entries
         self.undone = undone
+        self.batch = batch
     }
 }
 

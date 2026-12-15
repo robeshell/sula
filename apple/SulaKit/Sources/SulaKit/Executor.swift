@@ -97,12 +97,25 @@ public struct Executor: Sendable {
 
         for plan in steps {
             var result = UnitResult(id: plan.id)
+            let mark = journal.entries.count
             for operation in plan.operations {
                 do {
                     try await apply(operation, journal: &journal, warnings: &result.warnings)
                 } catch {
                     result.error = error.localizedDescription
                     break
+                }
+            }
+            // A unit that stopped half way is put back, so the folder is not left with
+            // some names new and some old. What could not be put back stays on record.
+            if result.error != nil, journal.entries.count > mark {
+                let back = revert(Array(journal.entries[mark...]), date: journal.date)
+                journal.entries.removeSubrange(mark...)
+                journal.entries += back.kept
+                if back.kept.isEmpty {
+                    result.warnings.append("这一项已经做了的改动都退回了")
+                } else {
+                    result.warnings += back.problems
                 }
             }
             // Saved after every unit, so a crash mid-run still leaves an undoable record.
@@ -185,14 +198,14 @@ public struct Executor: Sendable {
         }
     }
 
-    /// Takes a run back, newest change first. Anything that no longer looks the way the
-    /// run left it is left alone and reported.
-    public func undo(_ journal: Journal) -> UndoResult {
+    /// Takes the entries back, newest first. `kept` are the ones still in place.
+    private func revert(_ entries: [JournalEntry], date: Date) -> (problems: [String], shelved: Int, kept: [JournalEntry]) {
         let files = FileManager.default
         var problems: [String] = []
+        var kept: [JournalEntry] = []
         var shelved = 0
 
-        for entry in journal.entries.reversed() {
+        for entry in entries.reversed() {
             let name = PathUtil.name(entry.path)
             switch entry.kind {
             case .moved:
@@ -200,6 +213,7 @@ public struct Executor: Sendable {
                 do {
                     try FileOps.rename(entry.path, from)
                 } catch {
+                    kept.insert(entry, at: 0)
                     problems.append("「\(name)」没有改回去：\(error.localizedDescription)")
                 }
             case .createdFile:
@@ -210,24 +224,28 @@ public struct Executor: Sendable {
                     // No Trash on this disk: set it aside there, as a run does, so the
                     // place is free for what the run had moved away.
                     do {
-                        _ = try shelve(URL(fileURLWithPath: entry.path), journal.date)
+                        _ = try shelve(URL(fileURLWithPath: entry.path), date)
                         shelved += 1
                     } catch {
+                        kept.insert(entry, at: 0)
                         problems.append("「\(name)」无法移到废纸篓，保留在原处")
                     }
                 }
             case .createdDirectory:
                 if rmdir(entry.path) != 0, files.fileExists(atPath: entry.path) {
+                    kept.insert(entry, at: 0)
                     problems.append("文件夹「\(name)」里还有内容，保留在原处")
                 }
             case .trashed:
                 guard let from = entry.from else {
+                    kept.insert(entry, at: 0)
                     problems.append("「\(name)」在废纸篓里，需要手动放回")
                     continue
                 }
                 do {
                     try FileOps.rename(entry.path, from)
                 } catch {
+                    kept.insert(entry, at: 0)
                     problems.append("「\(PathUtil.name(from))」没有从废纸篓放回：\(error.localizedDescription)")
                 }
             case .removedDirectory:
@@ -236,6 +254,15 @@ public struct Executor: Sendable {
                 }
             }
         }
+        return (problems, shelved, kept)
+    }
+
+    /// Takes a run back, newest change first. Anything that no longer looks the way the
+    /// run left it is left alone and reported.
+    public func undo(_ journal: Journal) -> UndoResult {
+        let back = revert(journal.entries, date: journal.date)
+        var problems = back.problems
+        let shelved = back.shelved
 
         var updated = journal
         updated.undone = true

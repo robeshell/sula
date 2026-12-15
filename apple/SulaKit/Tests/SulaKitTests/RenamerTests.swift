@@ -109,6 +109,29 @@ import Testing
 }
 
 @Suite struct BatchRenameOnDiskTests {
+    @Test func aUnitThatStopsHalfWayIsPutBack() async throws {
+        let box = try Sandbox()
+        try box.add("locked/Movie/a.mkv", "a")
+        try box.add("other/b.txt", "b")
+        let locked = box.url("locked").path
+        chmod(locked, 0o555)
+        defer { chmod(locked, 0o755) }
+        let fine = Executor.Step(
+            id: UUID(), operations: [.move(from: box.url("other/b.txt").path, to: box.url("other/c.txt").path)])
+        let half = Executor.Step(
+            id: UUID(),
+            operations: [
+                .move(from: box.url("locked/Movie/a.mkv").path, to: box.url("locked/Movie/Film.mkv").path),
+                .move(from: box.url("locked/Movie").path, to: box.url("locked/Film").path),
+            ])
+        let run = await Executor(store: JournalStore(directory: box.url("journal"))).run(steps: [fine, half], root: locked)
+        #expect(run.results[1].error != nil)
+        #expect(run.results[1].warnings == ["这一项已经做了的改动都退回了"])
+        #expect(FileManager.default.fileExists(atPath: box.url("locked/Movie/a.mkv").path))
+        // The unit that went through is still on record, alone.
+        #expect(run.journal.entries.map(\.path) == [box.url("other/c.txt").path])
+    }
+
     @Test func aRefusedRenameSaysWhyBeforeTheName() async throws {
         let box = try Sandbox()
         try box.add("locked/Movie/a.mkv", "a")

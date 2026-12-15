@@ -298,6 +298,19 @@ enum FileOps {
         }
     }
 
+    /// Why a rename did not happen, reason first: a card shows only the start of it.
+    /// A share refuses to rename a folder while something has a file in it open.
+    static func renameFailure(_ from: String, _ code: Int32) -> String {
+        let name = "「\(PathUtil.name(from))」"
+        guard [EACCES, EPERM, EBUSY].contains(code) else {
+            return "改名失败（\(String(cString: strerror(code)))）：\(name)"
+        }
+        if isDirectory(from) {
+            return "文件夹改名被拒绝，里面可能有文件正被别的程序使用（比如还在做种的下载器）。停掉它，重新读取后再整理一次：\(name)"
+        }
+        return "改名被拒绝，文件可能正被别的程序使用，或者没有修改权限：\(name)"
+    }
+
     /// Renames within one volume and never replaces an existing item. A case-only rename
     /// (`movie` → `Movie`) is the same item on a case-insensitive volume and is allowed.
     static func rename(_ from: String, _ to: String) throws {
@@ -316,13 +329,13 @@ enum FileOps {
             case EEXIST: throw FileOpError.targetExists(to)
             case EXDEV: throw FileOpError.crossVolume(to)
             case ENOTSUP, EINVAL: break
-            default: throw FileOpError.system("「\(PathUtil.name(from))」改名失败：\(String(cString: strerror(code)))")
+            default: throw FileOpError.system(renameFailure(from, code))
             }
         }
         guard Darwin.rename(from, to) == 0 else {
             let code = errno
             if code == EXDEV { throw FileOpError.crossVolume(to) }
-            throw FileOpError.system("「\(PathUtil.name(from))」改名失败：\(String(cString: strerror(code)))")
+            throw FileOpError.system(renameFailure(from, code))
         }
     }
 }

@@ -109,6 +109,21 @@ import Testing
 }
 
 @Suite struct BatchRenameOnDiskTests {
+    @Test func aRefusedRenameSaysWhyBeforeTheName() async throws {
+        let box = try Sandbox()
+        try box.add("locked/Movie/a.mkv", "a")
+        let locked = box.url("locked").path
+        chmod(locked, 0o555)
+        defer { chmod(locked, 0o755) }
+        let step = Executor.Step(
+            id: UUID(), operations: [.move(from: box.url("locked/Movie").path, to: box.url("locked/Film").path)])
+        let run = await Executor(store: JournalStore(directory: box.url("journal"))).run(steps: [step], root: locked)
+        let error = try #require(run.results.first?.error)
+        #expect(error.hasPrefix("文件夹改名被拒绝"))
+        #expect(error.hasSuffix("「Movie」"))
+        #expect(run.journal.entries.isEmpty)
+    }
+
     @Test func aBatchRunIsStillKnownAfterARelaunch() async throws {
         let box = try Sandbox()
         try box.add("in/a.txt", "a")

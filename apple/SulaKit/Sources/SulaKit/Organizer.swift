@@ -7,9 +7,11 @@ public struct Organizer: Sendable {
     private let exists: @Sendable (String) -> Bool
     private let scan: @Sendable (String) -> DirNode?
     private let volume: @Sendable (String) -> String?
+    private let localID: @Sendable (MediaUnit) -> Int?
 
     /// - Parameter scan: reads a folder outside the picked ones: an existing folder of a
     ///   show that new episodes would join.
+    /// - Parameter localID: the TMDB id an organized folder's own NFO names.
     /// - Parameter volume: which disk a path is on; files are never moved between disks.
     public init(
         provider: MetadataProvider,
@@ -19,8 +21,10 @@ public struct Organizer: Sendable {
         volume: @escaping @Sendable (String) -> String? = { path in
             (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier
                 .map { "\($0)" }
-        }
+        },
+        localID: @escaping @Sendable (MediaUnit) -> Int? = { LocalInfoReader.read($0)?.tmdbID }
     ) {
+        self.localID = localID
         self.provider = provider
         self.advisor = advisor
         self.exists = exists
@@ -55,7 +59,19 @@ public struct Organizer: Sendable {
         let settled = unit.kind == .show && Planner.isSettled(unit)
         do {
             var match = MatchResult(best: choice, candidates: candidates, confident: confirmed)
-            if choice == nil {
+            // An organized folder says which title it is in its NFO: that id is taken
+            // over a search by name, which could land on another title.
+            var known: TitleDetails?
+            if choice == nil, Planner.isSettled(unit), let id = localID(unit),
+                let details = try? await provider.details(id: id, kind: unit.kind)
+            {
+                known = details
+                let own = Candidate(
+                    id: details.tmdbID, kind: unit.kind, title: details.title, originalTitle: details.originalTitle,
+                    year: details.year, overview: details.overview)
+                match = MatchResult(best: own, candidates: [own], confident: true)
+            }
+            if choice == nil, known == nil {
                 guard !unit.query.title.isEmpty else {
                     return UnitPlan(unit: unit, status: .unmatched, notes: ["文件名里没有可识别的片名"])
                 }
@@ -76,7 +92,8 @@ public struct Organizer: Sendable {
                 return UnitPlan(unit: unit, status: settled ? .done : .unmatched)
             }
 
-            let details = try await provider.details(id: best.id, kind: unit.kind)
+            let details: TitleDetails
+            if let known { details = known } else { details = try await provider.details(id: best.id, kind: unit.kind) }
             var notes: [String] = []
             var episodes: [EpisodeInfo] = []
             var seasonsMissing = false

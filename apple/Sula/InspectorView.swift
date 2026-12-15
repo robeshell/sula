@@ -7,6 +7,8 @@ struct InspectorView: View {
     @Environment(AppModel.self) private var model
     @State private var query = ""
     @State private var searching = false
+    /// Why the last search shows nothing new.
+    @State private var searchNote: String?
     /// False for a moment after the selection changes, so the change cards fan out of the folder.
     @State private var fanned = true
     @State private var overviewOpen = false
@@ -34,6 +36,7 @@ struct InspectorView: View {
                 .task(id: "\(plan.id) \(plan.status == .done)") { await model.loadLocalInfo(for: plan) }
                 .onChange(of: plan.id, initial: true) {
                     query = plan.unit.query.title
+                    searchNote = nil
                     overviewOpen = false
                     fanned = false
                     withAnimation(.spring(duration: 0.5, bounce: 0.3)) { fanned = true }
@@ -59,8 +62,10 @@ struct InspectorView: View {
             }
             Button("只这一个") { model.markNotFilm(file) }
             Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("它不会再被当成影片，会列在残留里。文件不会被动。记住的规则可以在设置里删掉。")
+        } message: { file in
+            Text(
+                "它不会再被当成影片，会列在残留里。文件不会被动。"
+                    + (Rules.suggestion(for: file.lastPathComponent) == nil ? "" : "记住的规则可以在设置里删掉。"))
         }
         .confirmationDialog(
             "留着「\(keeping.map { PathUtil.name($0.path) } ?? "")」？", isPresented: Binding(get: { keeping != nil }, set: { if !$0 { keeping = nil } }),
@@ -71,8 +76,8 @@ struct InspectorView: View {
             }
             Button("只这一个") { model.keep(item) }
             Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("它不会再列在残留里。记住的规则可以在设置里删掉。")
+        } message: { item in
+            Text("它不会再列在残留里。" + (Rules.suggestion(for: PathUtil.name(item.path)) == nil ? "" : "记住的规则可以在设置里删掉。"))
         }
     }
 
@@ -169,6 +174,7 @@ struct InspectorView: View {
         case .link: "网址"
         case .advert: "广告"
         case .sample: "样片"
+        case .marked: "你标的"
         }
     }
 
@@ -350,25 +356,38 @@ struct InspectorView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(Skin.faint)
-                    TextField("搜索片名", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .onSubmit { search(plan) }
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .well(cornerRadius: 15)
+            // Just organized here: there is nothing left to pick a title for.
+            if model.results[plan.id]?.succeeded != true {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .semibold)).foregroundStyle(Skin.faint)
+                        TextField("搜索片名", text: $query)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .onSubmit { search(plan) }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
+                    .well(cornerRadius: 15)
 
-                if searching {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button("搜索") { search(plan) }
-                        .buttonStyle(ChipButtonStyle())
-                        .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || !model.hasKey)
+                    if searching {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("搜索") { search(plan) }
+                            .buttonStyle(ChipButtonStyle())
+                            .disabled(query.trimmingCharacters(in: .whitespaces).isEmpty || !model.hasKey)
+                    }
                 }
+                if let searchNote {
+                    Text(searchNote).font(.system(size: 11.5)).foregroundStyle(Skin.faint)
+                }
+            }
+            if model.unasked.contains(where: { $0.id == plan.id }) {
+                Button("问问 AI") { model.askAI(about: plan.id) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Skin.soft)
+                    .help("把文件名交给 AI 认一认。它只给建议，仍然要你确认")
             }
             if model.canReorganize(plan) {
                 Button("重新整理") { model.reorganize(plan.id) }
@@ -397,7 +416,7 @@ struct InspectorView: View {
         guard !text.isEmpty, !searching else { return }
         searching = true
         Task {
-            await model.search(text, for: plan.id)
+            searchNote = await model.search(text, for: plan.id)
             searching = false
         }
     }
@@ -443,7 +462,7 @@ struct InspectorView: View {
     @ViewBuilder private func changesSection(_ plan: UnitPlan) -> some View {
         if !plan.operations.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                heading("会做的改动 · \(plan.operations.count)")
+                heading("\(model.results[plan.id]?.succeeded == true ? "做了的改动" : "会做的改动") · \(plan.operations.count)")
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(plan.operations.enumerated()), id: \.offset) { index, operation in
                         // Each change is a card; they start stacked and crooked, then settle into a list.

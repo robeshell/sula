@@ -66,12 +66,17 @@ struct ContentView: View {
             Button("取消", role: .cancel) {}
         } message: {
             if let journal = model.lastJournal {
-                Text("\(journal.date.formatted(date: .abbreviated, time: .shortened)) 的 \(journal.entries.count) 处改动会改回原样。当时新写入或复制出来的文件会移到废纸篓，清理掉的文件会放回原处。")
+                Text("\(Self.when(journal.date))在「\(PathUtil.name(journal.root))」做的 \(journal.entries.count) 处改动会改回原样。当时新写入或复制出来的文件会移到废纸篓，清理掉的文件会放回原处。")
             }
         }
         .alert(item: $model.notice) { notice in
             Alert(title: Text(notice.title), message: Text(notice.message))
         }
+    }
+
+    /// `12月15日 16:12`, in Chinese whatever the system's language.
+    private static func when(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: "zh_CN")))
     }
 
     @ViewBuilder private var organize: some View {
@@ -117,6 +122,7 @@ struct ContentView: View {
                     }
                     if model.plans.count > 12 { filterField }
                     section("需要你确认", plans(in: .attention), confirmAll: true)
+                    section(model.hasKey ? "正在匹配" : "等待匹配", plans(in: .waiting))
                     section("可以整理", plans(in: .ready))
                     section("已经完好", plans(in: .done))
                 }
@@ -139,6 +145,7 @@ struct ContentView: View {
 
     private enum Tray {
         case attention
+        case waiting
         case ready
         case done
     }
@@ -152,7 +159,8 @@ struct ContentView: View {
             }
             switch plan.status {
             case .uncertain, .unmatched, .conflict, .failed: return tray == .attention
-            case .ready, .pending: return tray == .ready
+            case .pending: return tray == .waiting
+            case .ready: return tray == .ready
             case .done: return tray == .done
             }
         }
@@ -194,6 +202,12 @@ struct ContentView: View {
                         } message: {
                             Text("这些卡片的片名是 AI 根据文件名认出来的。确认后它们会被勾选，滑动整理前仍然可以逐个查看或取消。合并文件夹的卡片不在其中。")
                         }
+                }
+                if confirmAll, !model.unasked.isEmpty {
+                    Button("问 AI 剩下的 \(model.unasked.count) 项") { model.askAI() }
+                        .buttonStyle(ChipButtonStyle())
+                        .padding(.leading, 8)
+                        .help("AI 自己只问前 \(AppModel.autoAdviceLimit) 项，其余的等你说了再问")
                 }
             }
             .font(.system(size: 12, weight: .semibold))
@@ -441,12 +455,19 @@ private struct Dock: View {
                     .disabled(model.phase != .review)
                 }
 
-                Button(action: undo) {
-                    Label("撤销上一次", systemImage: "arrow.uturn.backward")
+                if model.phase == .executing {
+                    Button(model.isStoppingRun ? "正在停下…" : "停下") { model.stopRun() }
+                        .buttonStyle(PillButtonStyle())
+                        .disabled(model.isStoppingRun)
+                        .help("做完手上这一项就停。已经整理的保留，可以撤销")
+                } else {
+                    Button(action: undo) {
+                        Label("撤销上一次", systemImage: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(!model.canUndo)
+                    .help("把上一次整理的改动改回原样")
                 }
-                .buttonStyle(PillButtonStyle())
-                .disabled(!model.canUndo)
-                .help("把上一次整理的改动改回原样")
 
                 SlideToConfirm(
                     title: model.runTitle,
@@ -469,10 +490,16 @@ private struct Dock: View {
 
     private var message: String {
         if model.phase == .scanning { return "正在读取…" }
-        if model.phase == .executing { return "正在整理…" }
+        if model.phase == .executing {
+            guard let progress = model.runProgress else { return "正在整理…" }
+            return "正在整理，第 \(min(progress.done + 1, progress.total)) 项，共 \(progress.total) 项"
+        }
         if model.pendingCount > 0, model.hasKey { return "正在匹配，还剩 \(model.pendingCount) 项" }
         if let summary = model.summary { return summary }
         if model.root == nil { return "就绪" }
-        return "共 \(model.plans.count) 项"
+        let waiting = model.plans.filter { [.uncertain, .unmatched].contains($0.status) }.count
+        let ready = model.plans.filter { $0.status == .ready }.count
+        let parts = [waiting > 0 ? "\(waiting) 项等你确认" : nil, ready > 0 ? "\(ready) 项可以整理" : nil].compactMap { $0 }
+        return (["共 \(model.plans.count) 项"] + parts).joined(separator: "，")
     }
 }

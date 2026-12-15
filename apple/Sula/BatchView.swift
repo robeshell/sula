@@ -105,7 +105,7 @@ struct BatchView: View {
     private var slideTitle: String {
         let batch = model.batch
         if batch.action == nil { return "先选目标文件夹" }
-        if batch.runnableCount == 0 { return "没有要改的" }
+        if batch.runnableCount == 0 { return batch.problemCount > 0 ? "有 \(batch.problemCount) 项名字冲突" : "没有要改的" }
         return "滑动\(batch.actionKind.title) \(batch.runnableCount) 项"
     }
 

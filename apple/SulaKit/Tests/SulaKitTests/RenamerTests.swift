@@ -109,6 +109,42 @@ import Testing
 }
 
 @Suite struct BatchRenameOnDiskTests {
+    @Test func aStoppedRunStartsNothingMore() async throws {
+        let box = try Sandbox()
+        try box.add("in/a.txt", "a")
+        let store = JournalStore(directory: box.url("journal"))
+        let (from, to, root) = (box.url("in/a.txt").path, box.url("in/b.txt").path, box.url("in").path)
+        let task = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let step = Executor.Step(id: UUID(), operations: [.move(from: from, to: to)])
+            return await Executor(store: store).run(steps: [step], root: root).results.count
+        }
+        #expect(await task.value == 0)
+        #expect(FileManager.default.fileExists(atPath: box.url("in/a.txt").path))
+    }
+
+    @Test func undoGoesBackOneRunAtATimeAndOldRecordsGo() async throws {
+        let box = try Sandbox()
+        try box.add("in/a.txt", "a")
+        let store = JournalStore(directory: box.url("journal"))
+        func rename(_ from: String, _ to: String) async -> Journal {
+            let step = Executor.Step(id: UUID(), operations: [.move(from: box.url("in/\(from)").path, to: box.url("in/\(to)").path)])
+            return await Executor(store: store).run(steps: [step], root: box.url("in").path).journal
+        }
+        let first = await rename("a.txt", "b.txt")
+        try await Task.sleep(for: .seconds(1.1))
+        let second = await rename("b.txt", "c.txt")
+        #expect(store.latest(pending: true)?.id == second.id)
+        _ = Executor(store: store).undo(second)
+        // The newest is undone: the one before it is next.
+        #expect(store.latest(pending: true)?.id == first.id)
+        #expect(store.latest()?.id == second.id)
+
+        store.prune(keeping: 1)
+        #expect(store.latest(pending: true) == nil)
+        #expect(store.latest()?.id == second.id)
+    }
+
     @Test func aUnitThatStopsHalfWayIsPutBack() async throws {
         let box = try Sandbox()
         try box.add("locked/Movie/a.mkv", "a")

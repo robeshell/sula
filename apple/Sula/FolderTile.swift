@@ -78,8 +78,10 @@ private struct Folder: View {
             }
             Button("只这一个") { model.markNotFilm(file) }
             Button("取消", role: .cancel) {}
-        } message: { _ in
-            Text("它不会再被当成影片，会列在「残留」里。文件不会被动，清理仍然要你单独确认。记住的规则可以在设置里删掉。")
+        } message: { file in
+            Text(
+                "它不会再被当成影片，会列在「残留」里。文件不会被动，清理仍然要你单独确认。"
+                    + (Rules.suggestion(for: file.lastPathComponent) == nil ? "" : "记住的规则可以在设置里删掉。"))
         }
         .animation(.spring(duration: 0.4, bounce: 0.25), value: hovering)
         .animation(.spring(duration: 0.35), value: lean)

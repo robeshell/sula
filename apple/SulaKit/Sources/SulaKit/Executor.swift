@@ -42,6 +42,8 @@ public struct Executor: Sendable {
     public struct UndoResult: Sendable {
         public var journal: Journal
         public var problems: [String]
+        /// Things that went as intended but not to the Trash: files set aside in `shelfName`.
+        public var notes: [String] = []
     }
 
     private let store: JournalStore
@@ -188,6 +190,7 @@ public struct Executor: Sendable {
     public func undo(_ journal: Journal) -> UndoResult {
         let files = FileManager.default
         var problems: [String] = []
+        var shelved = 0
 
         for entry in journal.entries.reversed() {
             let name = PathUtil.name(entry.path)
@@ -204,7 +207,14 @@ public struct Executor: Sendable {
                 do {
                     try trash(URL(fileURLWithPath: entry.path))
                 } catch {
-                    problems.append("「\(name)」无法移到废纸篓，保留在原处")
+                    // No Trash on this disk: set it aside there, as a run does, so the
+                    // place is free for what the run had moved away.
+                    do {
+                        _ = try shelve(URL(fileURLWithPath: entry.path), journal.date)
+                        shelved += 1
+                    } catch {
+                        problems.append("「\(name)」无法移到废纸篓，保留在原处")
+                    }
                 }
             case .createdDirectory:
                 if rmdir(entry.path) != 0, files.fileExists(atPath: entry.path) {
@@ -234,7 +244,8 @@ public struct Executor: Sendable {
         } catch {
             problems.append("撤销记录没有更新：\(error.localizedDescription)")
         }
-        return UndoResult(journal: updated, problems: problems)
+        let notes = shelved == 0 ? [] : ["当时新写入的 \(shelved) 个文件所在的盘没有废纸篓，放进了盘上的「\(Self.shelfName)」"]
+        return UndoResult(journal: updated, problems: problems, notes: notes)
     }
 }
 

@@ -135,10 +135,13 @@ final class BatchModel {
     }
 
     /// After an undo of this mode's last run, the files are back: list them again.
-    func reverted(_ journal: Journal) {
-        guard let lastRun, lastRun.id == journal.id else { return }
+    /// True when the run that was undone was this mode's.
+    @discardableResult
+    func reverted(_ journal: Journal) -> Bool {
+        guard let lastRun, lastRun.id == journal.id else { return false }
         self.lastRun = nil
         add(lastRun.sources.map { URL(fileURLWithPath: $0) })
         summary = "已撤销，文件回到列表里"
+        return true
     }
 }

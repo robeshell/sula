@@ -89,10 +89,10 @@ public struct Executor: Sendable {
     }
 
     public func run(
-        steps: [Step], root: String, otherRoots: [String] = [],
+        steps: [Step], root: String, otherRoots: [String] = [], batch: Bool = false,
         progress: @Sendable (UnitResult) async -> Void = { _ in }
     ) async -> (journal: Journal, results: [UnitResult]) {
-        var journal = Journal(root: root, otherRoots: otherRoots.isEmpty ? nil : otherRoots)
+        var journal = Journal(root: root, otherRoots: otherRoots.isEmpty ? nil : otherRoots, batch: batch ? true : nil)
         var results: [UnitResult] = []
 
         for plan in steps {

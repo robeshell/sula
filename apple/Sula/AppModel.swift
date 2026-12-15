@@ -703,13 +703,30 @@ final class AppModel {
         summary = nil
         let store = store
 
+        let roots = roots
+        let containers = containerRoots
         Task {
-            let steps = junkSteps + selected.map { Executor.Step(id: $0.id, operations: $0.operations) }
+            var steps = junkSteps + selected.map { Executor.Step(id: $0.id, operations: $0.operations) }
+            // Folders that held only those leftovers go last, under the names the run
+            // gives them. Only an empty folder is removed, so a wrong guess does nothing.
+            let removed = Set(junk.map(\.path))
+            let emptied = removed.isEmpty ? [] : await Task.detached {
+                roots.flatMap { root in
+                    (try? Scanner.scan(root)).map {
+                        Cleanup.emptiedFolders(removing: removed, in: $0, includeRoot: !containers.contains(root.path))
+                    } ?? []
+                }
+            }.value
+            let tidyID = UUID()
+            if !emptied.isEmpty {
+                let after = emptied.map { path in selected.reduce(path) { $1.pathAfterRun($0) } }
+                steps.append(Executor.Step(id: tidyID, operations: after.map { .removeEmptyDirectory($0) }))
+            }
             let run = await Executor(store: store).run(steps: steps, root: root.path, otherRoots: others) { [weak self] result in
-                if !junkIDs.contains(result.id) { await self?.record(result) }
+                if !junkIDs.contains(result.id), result.id != tidyID { await self?.record(result) }
             }
             if !run.journal.entries.isEmpty { lastJournal = run.journal }
-            let organized = run.results.filter { !junkIDs.contains($0.id) }
+            let organized = run.results.filter { !junkIDs.contains($0.id) && $0.id != tidyID }
             let failed = organized.filter { !$0.succeeded }.count
             let succeeded = organized.count - failed
             let cleaned = run.results.filter { junkIDs.contains($0.id) && $0.succeeded }.count
@@ -769,7 +786,8 @@ final class AppModel {
             } else if !result.notes.isEmpty {
                 notice = Notice(title: "已撤销", message: result.notes.joined(separator: "\n"))
             }
-            let wasBatch = batch.reverted(journal)
+            // A run from an earlier launch is known by its own mark.
+            let wasBatch = batch.reverted(journal) || journal.batch == true
             // Re-read the organize list only when it is showing something.
             guard !roots.isEmpty else { return }
             if wasBatch {

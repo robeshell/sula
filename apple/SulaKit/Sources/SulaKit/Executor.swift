@@ -96,6 +96,8 @@ public struct Executor: Sendable {
         var results: [UnitResult] = []
 
         for plan in steps {
+            // Stopped by the user: what is done stays done and on record, the rest is not started.
+            if Task.isCancelled { break }
             var result = UnitResult(id: plan.id)
             let mark = journal.entries.count
             for operation in plan.operations {
@@ -284,6 +286,13 @@ extension Executor {
             throw FileOpError.system("找不到「\(url.lastPathComponent)」所在的盘")
         }
         return try shelve(url, date, top: volume.standardizedFileURL.path)
+    }
+
+    /// The shelf on the disk a folder is on, when something was ever set aside there.
+    public static func shelf(onDiskOf url: URL) -> URL? {
+        guard let volume = try? url.resourceValues(forKeys: [.volumeURLKey]).volume else { return nil }
+        let shelf = volume.appendingPathComponent(shelfName, isDirectory: true)
+        return FileManager.default.fileExists(atPath: shelf.path) ? shelf : nil
     }
 
     static func shelve(_ url: URL, _ date: Date, top: String) throws -> URL {

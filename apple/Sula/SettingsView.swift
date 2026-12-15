@@ -63,7 +63,7 @@ struct SettingsView: View {
             } header: {
                 Text("记住的规则")
             } footer: {
-                Text("在卡片上点右键选「这不是影片」，或在残留列表里点「留着」时记下的。文件名里带这些字的，以后都照此处理；重新读取后生效。")
+                Text("在卡片上点右键选「这不是影片」，或在残留列表里点「留着」时记下的。文件名里带这些字的，以后都照此处理，改了马上生效。")
                     .foregroundStyle(.secondary)
             }
         }
@@ -78,7 +78,10 @@ struct SettingsView: View {
             Text(word)
             Spacer()
             Text(effect).foregroundStyle(.secondary)
-            Button("删除", systemImage: "minus.circle") { model.forget(word) }
+            Button("删除", systemImage: "minus.circle") {
+                model.forget(word)
+                model.rulesChanged()
+            }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
         }
@@ -86,6 +89,7 @@ struct SettingsView: View {
 
     private func addWord() {
         model.remember(word, junk: wordIsJunk)
+        model.rulesChanged()
         word = ""
     }
 

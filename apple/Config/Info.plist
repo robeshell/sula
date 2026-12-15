@@ -3,6 +3,13 @@
 <plist version="1.0">
 <dict>
 	<!-- Lets a folder be dropped on the Dock icon. Everything else in Info.plist is generated from build settings. -->
+	<!-- The interface is written in Chinese: the system's own menus and window titles follow. -->
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

@@ -67,6 +67,12 @@ final class AppModel {
 
     /// Units the agent is being asked about right now.
     private(set) var advising: Set<UUID> = []
+    /// What the agent already answered, so reading a folder again does not ask again.
+    private var adviceMemory = AdviceMemory()
+    /// How many new questions went to the agent since the folders were opened.
+    private var askedCount = 0
+    /// The agent is asked about this many cards by itself; the rest wait for the user to say so.
+    static let autoAdviceLimit = 8
     /// What organized folders say about themselves (their NFO and poster), read when one
     /// is shown: often they are not looked up on TMDB, and when they are, this fills
     /// in what the lookup lacks.
@@ -75,6 +81,8 @@ final class AppModel {
     var agent: CommandAdvisor.Agent? {
         didSet {
             UserDefaults.standard.set(agent?.rawValue ?? "off", forKey: "agent")
+            adviceMemory = AdviceMemory()
+            askedCount = 0
             guard phase == .review else { return }
             for index in plans.indices where plans[index].advice?.isError == true { plans[index].advice = nil }
             Task {
@@ -84,6 +92,12 @@ final class AppModel {
         }
     }
 
+    /// How far the run is, in cards.
+    private(set) var runProgress: (done: Int, total: Int)?
+    private(set) var isStoppingRun = false
+    private var runTask: Task<Void, Never>?
+    /// Called once when the folders have been read again.
+    private var afterRead: (() -> Void)?
     private var tmdbKey: String?
     private var work: Task<Void, Never>?
     private let store = JournalStore.standard
@@ -116,7 +130,8 @@ final class AppModel {
         #if DEBUG
         if DemoProvider.isEnabled { hasKey = true }
         #endif
-        lastJournal = store.latest().flatMap { $0.undone ? nil : $0 }
+        store.prune()
+        lastJournal = store.latest(pending: true)
         batch.onRun = { [weak self] journal in self?.lastJournal = journal }
         #if DEBUG
         // `-batch <folder>` opens straight into batch rename with that folder's files.
@@ -139,7 +154,7 @@ final class AppModel {
     }
 
     private var advisor: Advisor? {
-        agent.flatMap { CommandAdvisor(agent: $0) }
+        agent.flatMap { CommandAdvisor(agent: $0) }.map { RememberingAdvisor($0, memory: adviceMemory) }
     }
 
     /// False when the chosen agent is not installed on this Mac.
@@ -237,6 +252,7 @@ final class AppModel {
             selection = nil
             filter = ""
             summary = nil
+            askedCount = 0
             keepApart = []
             refreshing = []
             localInfo = [:]
@@ -290,6 +306,8 @@ final class AppModel {
             if let selection, !ids.contains(selection) { self.selection = nil }
             phase = .review
             selectForAttention()
+            afterRead?()
+            afterRead = nil
             await resolvePending()
             selectForAttention()
         }
@@ -450,6 +468,25 @@ final class AppModel {
         saveRules()
     }
 
+    /// A rule was added or removed in Settings: read the open folders by the new rules.
+    func rulesChanged() {
+        if phase == .review, !roots.isEmpty { open(roots, keeping: true) }
+    }
+
+    /// Folders or files from the Dock or Finder go to whichever mode is showing.
+    func openFromOutside(_ urls: [URL]) {
+        if mode == .batch, canSwitchMode {
+            batch.add(urls)
+        } else {
+            openFolder(urls, adding: true)
+        }
+    }
+
+    /// Where files went on a disk with no Trash, for the first open folder that has one.
+    var shelf: URL? {
+        roots.lazy.compactMap { Executor.shelf(onDiskOf: $0) }.first
+    }
+
     private func saveRules() {
         UserDefaults.standard.set(rules.junkWords, forKey: "junkWords")
         UserDefaults.standard.set(rules.keepWords, forKey: "keepWords")
@@ -595,11 +632,37 @@ final class AppModel {
         }
     }
 
+    /// Cards the agent could be asked about and has not been: over the automatic limit.
+    var unasked: [UnitPlan] {
+        guard agent != nil, agentIsInstalled, phase == .review, pendingCount == 0, advising.isEmpty else { return [] }
+        return plans.filter(\.wantsAdvice)
+    }
+
+    /// The user's own request: ask about one card, or about all that are left.
+    func askAI(about id: UUID? = nil) {
+        guard phase == .review else { return }
+        Task {
+            await askAgent(only: id, limited: false)
+            await mergeShows()
+        }
+    }
+
     /// Hands what the rules could not settle to the agent, two at a time. Its answer
     /// replaces the plan as a suggestion; nothing is ticked for the user.
-    private func askAgent() async {
+    /// - Parameter limited: asked without the user saying so: only so many new questions
+    ///   per opening. Answers already known cost nothing and are always used.
+    private func askAgent(only: UUID? = nil, limited: Bool = true) async {
         guard let organizer, organizer.hasAdvisor else { return }
-        var waiting = plans.filter { $0.wantsAdvice && !advising.contains($0.id) }.makeIterator()
+        var room = limited ? max(0, Self.autoAdviceLimit - askedCount) : Int.max
+        let chosen = plans.filter { plan in
+            guard plan.wantsAdvice, !advising.contains(plan.id), only == nil || plan.id == only else { return false }
+            if adviceMemory[AdviceRequest(plan)] != nil { return true }
+            guard room > 0 else { return false }
+            room -= 1
+            askedCount += 1
+            return true
+        }
+        var waiting = chosen.makeIterator()
         await withTaskGroup(of: (UnitPlan, UnitPlan).self) { group in
             @MainActor func addNext() {
                 guard let plan = waiting.next() else { return }
@@ -644,14 +707,28 @@ final class AppModel {
     /// An organized folder may be organized again: nothing in it is out of place, so
     /// only the user can ask.
     func canReorganize(_ plan: UnitPlan) -> Bool {
-        plan.status == .done && phase == .review && hasKey && results[plan.id] == nil && plan.mergedFrom.isEmpty
-            && Planner.isSettled(plan.unit)
+        guard plan.status == .done, phase == .review, hasKey, plan.mergedFrom.isEmpty else { return false }
+        // Just organized here: its files moved, so it is read again first.
+        if let result = results[plan.id] { return result.succeeded }
+        return Planner.isSettled(plan.unit)
     }
 
     /// Looks the folder up again and plans it with its old NFO and artwork set aside.
     /// Ticked for the user, who just asked for it; the run is still theirs to start.
     func reorganize(_ id: UUID) {
         guard let organizer, let plan = plans.first(where: { $0.id == id }), canReorganize(plan) else { return }
+        if results[id] != nil {
+            // The card describes the files as they were before the run: read the folders
+            // again, then organize the card that now holds this one's video.
+            guard let video = videos(of: plan).first?.path else { return }
+            open(roots, keeping: true)
+            afterRead = { [weak self] in
+                guard let self, let fresh = plans.first(where: { $0.unit.videos.contains { $0.path == video } }) else { return }
+                selection = fresh.id
+                if results[fresh.id] == nil { reorganize(fresh.id) }
+            }
+            return
+        }
         refreshing.insert(id)
         Task {
             let again = await organizer.resolve(plan.unit, choice: plan.match, candidates: plan.candidates, refresh: true)
@@ -674,16 +751,19 @@ final class AppModel {
         }
     }
 
-    func search(_ query: String, for id: UUID) async {
-        guard let organizer, let index = plans.firstIndex(where: { $0.id == id }) else { return }
+    /// Searches TMDB for the card's candidates. Returns what to tell the user when
+    /// there is nothing to show, said beside the search field.
+    func search(_ query: String, for id: UUID) async -> String? {
+        guard let organizer, let index = plans.firstIndex(where: { $0.id == id }) else { return nil }
         let kind = plans[index].unit.kind
         do {
             let found = try await organizer.search(query, kind: kind)
-            guard let index = plans.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = plans.firstIndex(where: { $0.id == id }) else { return nil }
+            if found.isEmpty { return "TMDB 上没有「\(query)」的结果" }
             plans[index].candidates = found
-            if found.isEmpty { notice = Notice(title: "没有找到", message: "TMDB 上没有「\(query)」的结果。") }
+            return nil
         } catch {
-            notice = Notice(title: "搜索失败", message: error.localizedDescription)
+            return "搜索失败：\(error.localizedDescription)"
         }
     }
 
@@ -701,11 +781,13 @@ final class AppModel {
         let junkSteps = zip(junkIDs, junk).map { Executor.Step(id: $0, operations: [.trash($1.path)]) }
         phase = .executing
         summary = nil
+        runProgress = (0, selected.count)
+        isStoppingRun = false
         let store = store
 
         let roots = roots
         let containers = containerRoots
-        Task {
+        runTask = Task {
             var steps = junkSteps + selected.map { Executor.Step(id: $0.id, operations: $0.operations) }
             // Folders that held only those leftovers go last, under the names the run
             // gives them. Only an empty folder is removed, so a wrong guess does nothing.
@@ -730,17 +812,29 @@ final class AppModel {
             let failed = organized.filter { !$0.succeeded }.count
             let succeeded = organized.count - failed
             let cleaned = run.results.filter { junkIDs.contains($0.id) && $0.succeeded }.count
+            let notStarted = selected.count - organized.count
             var told = failed == 0 ? "已整理 \(succeeded) 项" : "已整理 \(succeeded) 项，\(failed) 项没有完成"
+            if notStarted > 0 { told += "，停下时还有 \(notStarted) 项没有开始" }
             if cleaned > 0 { told += "，清理了 \(cleaned) 个残留" }
             if cleaned < junk.count { told += "，\(junk.count - cleaned) 个残留没有动" }
             summary = told
             followRenamedRoots(selected, organized)
+            runProgress = nil
+            isStoppingRun = false
             phase = .review
             await refreshLeftovers()
         }
     }
 
+    /// Stops the run after the card being worked on. What is done stays, and can be undone.
+    func stopRun() {
+        guard phase == .executing else { return }
+        isStoppingRun = true
+        runTask?.cancel()
+    }
+
     private func record(_ result: Executor.UnitResult) {
+        if let progress = runProgress { runProgress = (progress.done + 1, progress.total) }
         results[result.id] = result
         checked.remove(result.id)
         if result.succeeded, let index = plans.firstIndex(where: { $0.id == result.id }) {
@@ -780,7 +874,8 @@ final class AppModel {
         let store = store
         Task {
             let result = await Task.detached { Executor(store: store).undo(journal) }.value
-            lastJournal = nil
+            // The run before it is the next one undo takes back.
+            lastJournal = store.latest(pending: true)
             if !result.problems.isEmpty {
                 notice = Notice(title: "有些改动没有撤回", message: (result.problems + result.notes).joined(separator: "\n"))
             } else if !result.notes.isEmpty {

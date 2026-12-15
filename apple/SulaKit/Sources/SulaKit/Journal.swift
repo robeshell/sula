@@ -69,14 +69,26 @@ public struct JournalStore: Sendable {
     }
 
     /// The most recent run that changed something.
-    public func latest() -> Journal? {
+    /// - Parameter pending: only runs that were not undone: the next one undo takes back.
+    public func latest(pending: Bool = false) -> Journal? {
+        all().map(\.journal)
+            .filter { !$0.entries.isEmpty && !(pending && $0.undone) }
+            .max { $0.date < $1.date }
+    }
+
+    /// Deletes all but the newest records. They are only for undo, which works from the newest back.
+    public func prune(keeping count: Int = 30) {
+        let old = all().sorted { $0.journal.date > $1.journal.date }.dropFirst(count)
+        for record in old { try? FileManager.default.removeItem(at: record.file) }
+    }
+
+    private func all() -> [(file: URL, journal: Journal)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return files.filter { $0.pathExtension == "json" }
-            .compactMap { try? decoder.decode(Journal.self, from: Data(contentsOf: $0)) }
-            .filter { !$0.entries.isEmpty }
-            .max { $0.date < $1.date }
+        return files.filter { $0.pathExtension == "json" }.compactMap { file in
+            (try? decoder.decode(Journal.self, from: Data(contentsOf: file))).map { (file, $0) }
+        }
     }
 
     private func url(for journal: Journal) -> URL {

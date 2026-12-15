@@ -7,6 +7,8 @@ public struct Leftover: Identifiable, Sendable, Hashable {
         case link
         case advert
         case sample
+        /// A file the user called a leftover themselves.
+        case marked
     }
 
     public var path: String
@@ -51,7 +53,7 @@ public enum Cleanup {
                 for file in node.files {
                     let path = PathUtil.join(node.path, file.name)
                     if rules.isJunk(path), listed.insert(path).inserted {
-                        found.append(Leftover(path: path, size: file.size, kind: .advert))
+                        found.append(Leftover(path: path, size: file.size, kind: .marked))
                     }
                 }
                 node.dirs.forEach(named)
@@ -67,7 +69,7 @@ public enum Cleanup {
         func walk(_ node: DirNode) -> Bool {
             for file in node.files {
                 let path = PathUtil.join(node.path, file.name)
-                guard let kind = rules.isJunk(path) ? .advert : rules.keeps(path) ? nil : kind(of: file) else { return false }
+                guard let kind = rules.isJunk(path) ? .marked : rules.keeps(path) ? nil : kind(of: file) else { return false }
                 found.append(Leftover(path: path, size: file.size, kind: kind))
             }
             return node.dirs.allSatisfy(walk)
@@ -105,7 +107,7 @@ public enum Cleanup {
             let path = PathUtil.join(node.path, file.name)
             if rules.keeps(path) { continue }
             let kind = rules.isJunk(path)
-                ? .advert : kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder, largestVideo: largest)
+                ? .marked : kind(of: file, videoStems: videoStems, inSampleFolder: inSampleFolder, largestVideo: largest)
             if let kind { found.append(Leftover(path: path, size: file.size, kind: kind)) }
         }
         for dir in node.dirs {

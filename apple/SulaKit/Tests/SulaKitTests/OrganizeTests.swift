@@ -287,6 +287,44 @@ private struct FakeAdvisor: Advisor {
     func advise(_ request: AdviceRequest) async throws -> Advice { advice }
 }
 
+@Suite struct OwnRecordTests {
+    @Test func anOrganizedFolderIsLookedUpByItsOwnID() async {
+        // A search by the folder's name would land on the 2020 title; its NFO says 77.
+        let provider = FakeProvider(titles: [
+            "旧名": TitleDetails(tmdbID: 5, kind: .show, title: "旧名", originalTitle: "", year: 2020),
+            "别的": TitleDetails(tmdbID: 77, kind: .show, title: "它自己", originalTitle: "", year: 2020),
+        ])
+        let settled = Classifier.units(in: node("/lib", dirs: [
+            node("/lib/旧名 (2020)", files: ["tvshow.nfo", "poster.jpg"], dirs: [
+                node("/lib/旧名 (2020)/Season 01", files: ["旧名 - S01E01 - 开端.mkv"])
+            ])
+        ]))[0]
+        let own = await Organizer(provider: provider, exists: { _ in false }, localID: { _ in 77 }).resolve(settled)
+        #expect(own.match?.id == 77)
+        let none = await Organizer(provider: provider, exists: { _ in false }, localID: { _ in nil }).resolve(settled)
+        #expect(none.match?.id == 5)
+    }
+
+    @Test func theSameNamesAreAskedAboutOnce() async throws {
+        final class Counter: @unchecked Sendable { var calls = 0 }
+        struct Counting: Advisor {
+            let counter: Counter
+            func advise(_ request: AdviceRequest) async throws -> Advice {
+                counter.calls += 1
+                return Advice(title: "某剧", reason: "看文件名")
+            }
+        }
+        let counter = Counter()
+        let advisor = RememberingAdvisor(Counting(counter: counter), memory: AdviceMemory())
+        let unit = Classifier.units(in: node("/lib", dirs: [node("/lib/x", files: ["x.S01E01.mkv"])]))[0]
+        let request = AdviceRequest(UnitPlan(unit: unit, status: .unmatched))
+        _ = try await advisor.advise(request)
+        let again = try await advisor.advise(request)
+        #expect(counter.calls == 1)
+        #expect(again.reason == "看文件名")
+    }
+}
+
 @Suite struct AdvisorTests {
     let provider = FakeProvider(
         titles: [

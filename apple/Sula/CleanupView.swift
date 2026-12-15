@@ -145,6 +145,7 @@ struct CleanupView: View {
         case .link: "网址"
         case .advert: "广告"
         case .sample: "样片"
+        case .marked: "你标的"
         }
     }
 }

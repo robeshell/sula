@@ -47,6 +47,37 @@ public protocol Advisor: Sendable {
     func advise(_ request: AdviceRequest) async throws -> Advice
 }
 
+/// Answers already given, kept for the session: reading a folder again asks nothing twice.
+public final class AdviceMemory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [AdviceRequest: Advice] = [:]
+
+    public init() {}
+
+    public subscript(request: AdviceRequest) -> Advice? {
+        get { lock.withLock { answers[request] } }
+        set { lock.withLock { answers[request] = newValue } }
+    }
+}
+
+/// An advisor that answers from memory when the same names were asked about before.
+public struct RememberingAdvisor: Advisor {
+    private let base: Advisor
+    private let memory: AdviceMemory
+
+    public init(_ base: Advisor, memory: AdviceMemory) {
+        self.base = base
+        self.memory = memory
+    }
+
+    public func advise(_ request: AdviceRequest) async throws -> Advice {
+        if let known = memory[request] { return known }
+        let answer = try await base.advise(request)
+        memory[request] = answer
+        return answer
+    }
+}
+
 public enum AdvisorError: Error, LocalizedError, Equatable {
     case notInstalled(String)
     case failed(String)

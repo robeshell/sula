@@ -1,4 +1,5 @@
 import Quartz
+import SulaKit
 import SwiftUI
 
 @main
@@ -20,6 +21,7 @@ struct SulaApp: App {
         Settings {
             SettingsView()
                 .environment(model)
+                .preferredColorScheme(.dark)
         }
     }
 }
@@ -58,6 +60,11 @@ private struct SulaCommands: Commands {
                 .disabled(!model.canUndo)
             Button("清理残留…") { model.isShowingCleanup = true }
                 .disabled(!organizing || !model.canCleanUp)
+            Button("显示「\(Executor.shelfName)」") {
+                if let shelf = model.shelf { NSWorkspace.shared.open(shelf) }
+            }
+            .disabled(!organizing || model.shelf == nil)
+            .help("没有废纸篓的盘上，清理和撤销掉的文件放在这里")
 
             Divider()
 
@@ -158,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Folders dropped on the Dock icon, or opened with Sula from Finder.
     func application(_ application: NSApplication, open urls: [URL]) {
-        AppModel.shared.openFolder(urls, adding: true)
+        AppModel.shared.openFromOutside(urls)
     }
 
     // The Quick Look panel looks for its controller along the responder chain, which

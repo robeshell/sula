@@ -765,11 +765,19 @@ final class AppModel {
             let result = await Task.detached { Executor(store: store).undo(journal) }.value
             lastJournal = nil
             if !result.problems.isEmpty {
-                notice = Notice(title: "有些改动没有撤回", message: result.problems.joined(separator: "\n"))
+                notice = Notice(title: "有些改动没有撤回", message: (result.problems + result.notes).joined(separator: "\n"))
+            } else if !result.notes.isEmpty {
+                notice = Notice(title: "已撤销", message: result.notes.joined(separator: "\n"))
             }
-            batch.reverted(journal)
+            let wasBatch = batch.reverted(journal)
             // Re-read the organize list only when it is showing something.
-            if !roots.isEmpty {
+            guard !roots.isEmpty else { return }
+            if wasBatch {
+                // A batch rename's folder is not this list's: stay on the open folders,
+                // read again in case the renamed files are among them.
+                let still = roots.filter { FileManager.default.fileExists(atPath: $0.path) }
+                if still.isEmpty { close() } else { open(still, keeping: true) }
+            } else {
                 let back = journal.roots.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
                 if back.isEmpty { close() } else { open(back) }
                 summary = "已撤销上一次整理"

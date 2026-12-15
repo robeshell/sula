@@ -79,8 +79,43 @@ private let organizer = Organizer(provider: FakeProvider(titles: ["奥本海默"
     #expect(written == NFO.render(details))
     #expect(!FileManager.default.fileExists(atPath: box.url("lib/电影 (2020)/poster.jpg").path))
 
-    _ = await executor.undo(run.journal)
+    _ = executor.undo(run.journal)
     #expect(box.listing("lib") == before)
     let restored = try String(contentsOf: box.url("lib/电影 (2020)/电影 (2020).nfo"), encoding: .utf8)
     #expect(restored == "old nfo")
+}
+
+@Test func withoutATrashUndoStillBringsTheOldFilesBack() async throws {
+    let box = try Sandbox()
+    try box.add("lib/电影 (2020)/电影 (2020).mkv", "old")
+    try box.add("lib/电影 (2020)/电影 (2020).nfo", "old nfo")
+    let before = box.listing("lib")
+    let folder = box.url("lib/电影 (2020)").path
+    let details = TitleDetails(tmdbID: 1, kind: .movie, title: "电影", originalTitle: "", year: 2020)
+    let unit = Classifier.units(in: try Scanner.scan(box.url("lib/电影 (2020)")))[0]
+    let plan = await Organizer(provider: FakeProvider(titles: ["电影": details])) { _ in false }.resolve(unit, refresh: true)
+
+    // A network share: nothing can go to the Trash, in the run or in its undo.
+    struct NoTrash: Error {}
+    let shelf = box.url("shelf")
+    try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+    let executor = Executor(
+        store: JournalStore(directory: box.url(".journal")),
+        trash: { _ in throw NoTrash() }, discard: { _ in throw NoTrash() },
+        shelve: { url, _ in
+            let target = shelf.appendingPathComponent("\(UUID().uuidString) \(url.lastPathComponent)")
+            try FileManager.default.moveItem(at: url, to: target)
+            return target
+        })
+    let run = await executor.run([plan], root: folder)
+    #expect(run.results.filter { !$0.succeeded }.isEmpty)
+
+    let undone = executor.undo(run.journal)
+    #expect(undone.problems.isEmpty)
+    #expect(undone.notes.count == 1)
+    #expect(box.listing("lib") == before)
+    let restored = try String(contentsOf: box.url("lib/电影 (2020)/电影 (2020).nfo"), encoding: .utf8)
+    #expect(restored == "old nfo")
+    // The NFO the run wrote was set aside, not left in the way and not deleted.
+    #expect(box.listing("shelf").count == 1)
 }

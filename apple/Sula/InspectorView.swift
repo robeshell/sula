@@ -428,7 +428,7 @@ struct InspectorView: View {
         if !plan.mergedFrom.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    heading("合并的文件夹 · \(plan.mergedFrom.count)")
+                    heading("合到一起的 · \(plan.mergedFrom.count)")
                     Spacer()
                     if model.results[plan.id] == nil {
                         Button("拆开") { model.split(plan.id) }
@@ -440,8 +440,10 @@ struct InspectorView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(plan.mergedFrom, id: \.id) { part in
                         HStack(spacing: 8) {
-                            Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(Skin.faint)
-                            Text(model.display(part.unit.node.path))
+                            Image(systemName: part.unit.looseFile == nil ? "folder" : "film")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Skin.faint)
+                            Text(model.display(part.unit.path))
                                 .font(.system(size: 12))
                                 .foregroundStyle(Skin.soft)
                                 .lineLimit(1)

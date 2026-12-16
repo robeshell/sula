@@ -192,7 +192,7 @@ private struct Folder: View {
         if let error = result?.error { return error }
         if model.advising.contains(plan.id) { return "AI 正在看…" }
         if !plan.mergedFrom.isEmpty, plan.status == .uncertain {
-            return plan.mergedFrom.count > 1 ? "\(plan.mergedFrom.count) 个文件夹合成一个，点开确认" : "补进已有的剧集文件夹，点开确认"
+            return plan.mergedFrom.count > 1 ? "\(plan.mergedFrom.count) 项合成一部剧，点开确认" : "补进已有的剧集文件夹，点开确认"
         }
         switch plan.status {
         case .conflict(let message), .failed(let message): return message

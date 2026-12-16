@@ -52,7 +52,9 @@ public struct MediaUnit: Identifiable, Sendable {
     public var kind: MediaKind
     /// The unit's own folder; for a loose movie file, the folder that contains it.
     public var node: DirNode
-    /// Set when the movie is a file sitting directly in a shared folder.
+    /// Set when the unit is one file sitting directly in a shared folder: a film, or an
+    /// episode that says so in its name (`Show.S02E04.mkv`). `node` is then that folder,
+    /// holding only the file and what is named after it.
     public var looseFile: FileEntry?
     public var videos: [VideoFile]
     /// Title and year guessed from the names, used to search.
@@ -64,6 +66,10 @@ public struct MediaUnit: Identifiable, Sendable {
     /// Other folders holding more of the same show, merged into this one: their episodes
     /// move into `node`, and each is removed once nothing is left in it.
     public var parts: [DirNode] = []
+    /// The show's folder does not exist yet: loose episodes are gathered into a new one.
+    public var isNew = false
+    /// Shared folders some of `parts` are loose files in. Never removed, however empty.
+    public var sharedDirs: Set<String> = []
 
     public var path: String {
         looseFile.map { PathUtil.join(node.path, $0.name) } ?? node.path

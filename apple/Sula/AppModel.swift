@@ -31,7 +31,13 @@ final class AppModel {
     var root: URL? { roots.first }
     private(set) var plans: [UnitPlan] = []
     private(set) var results: [UUID: Executor.UnitResult] = [:]
-    private(set) var lastJournal: Journal?
+    /// The run undo takes back next. Each mode has its own: undoing in batch rename
+    /// never touches what the organize mode did, and the reverse.
+    var lastJournal: Journal? { mode == .batch ? lastBatchJournal : lastOrganizeJournal }
+    private var lastOrganizeJournal: Journal?
+    private var lastBatchJournal: Journal?
+    /// Where files went on a disk with no Trash, when the disk in use has such a place.
+    private(set) var shelf: URL?
     private(set) var hasKey: Bool
     private(set) var summary: String?
     var checked: Set<UUID> = []
@@ -131,8 +137,9 @@ final class AppModel {
         if DemoProvider.isEnabled { hasKey = true }
         #endif
         store.prune()
-        lastJournal = store.latest(pending: true)
-        batch.onRun = { [weak self] journal in self?.lastJournal = journal }
+        lastOrganizeJournal = store.latest(pending: true, batch: false)
+        lastBatchJournal = store.latest(pending: true, batch: true)
+        batch.onRun = { [weak self] journal in self?.lastBatchJournal = journal }
         #if DEBUG
         // `-batch <folder>` opens straight into batch rename with that folder's files.
         if let path = UserDefaults.standard.string(forKey: "batch") {
@@ -308,6 +315,7 @@ final class AppModel {
             selectForAttention()
             afterRead?()
             afterRead = nil
+            findShelf()
             await resolvePending()
             selectForAttention()
         }
@@ -403,6 +411,7 @@ final class AppModel {
         guard phase == .review, plan.status != .done, results[plan.id] == nil, plan.mergedFrom.isEmpty else { return nil }
         let folder = plan.unit.node.path
         if plan.unit.looseFile != nil {
+            guard plan.unit.kind == .movie else { return nil }
             // A shared place (Downloads, a share's top) is never one show.
             if containerRoots.contains(folder) { return nil }
             return (folder, .show, "这个文件夹是一部剧")
@@ -482,9 +491,12 @@ final class AppModel {
         }
     }
 
-    /// Where files went on a disk with no Trash, for the first open folder that has one.
-    var shelf: URL? {
-        roots.lazy.compactMap { Executor.shelf(onDiskOf: $0) }.first
+    /// Looks for the shelf on the disks in use. Off the main thread: a share may be slow to answer.
+    private func findShelf(near others: [URL] = []) {
+        let places = roots + others
+        Task {
+            shelf = await Task.detached { places.lazy.compactMap { Executor.shelf(onDiskOf: $0) }.first }.value
+        }
     }
 
     private func saveRules() {
@@ -538,7 +550,8 @@ final class AppModel {
             }.value
             if !emptied.isEmpty { steps.append(Executor.Step(id: UUID(), operations: emptied.map { .removeEmptyDirectory($0) })) }
             let run = await Executor(store: store).run(steps: steps, root: root.path, otherRoots: others)
-            if !run.journal.entries.isEmpty { lastJournal = run.journal }
+            if !run.journal.entries.isEmpty { lastOrganizeJournal = run.journal }
+            findShelf()
             var errors: [String: String] = [:]
             for result in run.results {
                 if let path = ids[result.id], let error = result.error { errors[path] = error }
@@ -807,7 +820,8 @@ final class AppModel {
             let run = await Executor(store: store).run(steps: steps, root: root.path, otherRoots: others) { [weak self] result in
                 if !junkIDs.contains(result.id), result.id != tidyID { await self?.record(result) }
             }
-            if !run.journal.entries.isEmpty { lastJournal = run.journal }
+            if !run.journal.entries.isEmpty { lastOrganizeJournal = run.journal }
+            findShelf()
             let organized = run.results.filter { !junkIDs.contains($0.id) && $0.id != tidyID }
             let failed = organized.filter { !$0.succeeded }.count
             let succeeded = organized.count - failed
@@ -874,8 +888,13 @@ final class AppModel {
         let store = store
         Task {
             let result = await Task.detached { Executor(store: store).undo(journal) }.value
-            // The run before it is the next one undo takes back.
-            lastJournal = store.latest(pending: true)
+            // The run before it, of the same mode, is the next one undo takes back.
+            if journal.batch == true {
+                lastBatchJournal = store.latest(pending: true, batch: true)
+            } else {
+                lastOrganizeJournal = store.latest(pending: true, batch: false)
+            }
+            findShelf(near: journal.roots.map { URL(fileURLWithPath: $0) })
             if !result.problems.isEmpty {
                 notice = Notice(title: "有些改动没有撤回", message: (result.problems + result.notes).joined(separator: "\n"))
             } else if !result.notes.isEmpty {
@@ -937,7 +956,8 @@ final class AppModel {
 
     /// What Finder shows for a unit: the film's video, or the show's folder.
     func location(of plan: UnitPlan) -> URL {
-        let path = plan.unit.kind == .movie ? plan.unit.videos.first?.path ?? plan.unit.path : plan.unit.node.path
+        let isFile = plan.unit.kind == .movie || plan.unit.looseFile != nil
+        let path = isFile ? plan.unit.videos.first?.path ?? plan.unit.path : plan.unit.node.path
         return URL(fileURLWithPath: currentPath(path, in: plan))
     }
 

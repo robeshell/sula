@@ -455,6 +455,16 @@ private struct Dock: View {
                     .disabled(model.phase != .review)
                 }
 
+                if let shelf = model.shelf, model.phase != .executing {
+                    Button {
+                        NSWorkspace.shared.open(shelf)
+                    } label: {
+                        Label("回收站", systemImage: "archivebox")
+                    }
+                    .buttonStyle(PillButtonStyle())
+                    .help("这个盘没有废纸篓，清理和撤销掉的文件放在盘上的「\(Executor.shelfName)」里。点开在访达里查看")
+                }
+
                 if model.phase == .executing {
                     Button(model.isStoppingRun ? "正在停下…" : "停下") { model.stopRun() }
                         .buttonStyle(PillButtonStyle())

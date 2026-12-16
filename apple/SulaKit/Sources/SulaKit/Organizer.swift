@@ -103,8 +103,17 @@ public struct Organizer: Sendable {
                 unit.videos = AbsoluteNumbering.renumber(unit.videos, seasons: details.seasons)
                 renumbered = unit.videos != before
             }
+            // A loose episode joins its show's folder beside it, or a new one.
+            var base = unit
+            var joins = false
+            if unit.kind == .show, unit.looseFile != nil {
+                let gathered = gather([unit], details: details)
+                base = gathered.unit
+                notes += gathered.notes
+                joins = !gathered.unit.isNew
+            }
             if unit.kind == .show {
-                let found = await self.episodes(of: unit, showID: best.id)
+                let found = await self.episodes(of: base, showID: best.id)
                 episodes = found.episodes
                 if !settled && !unit.keepLayout {
                     notes += found.missing.map(Self.missingSeasonNote)
@@ -115,7 +124,7 @@ public struct Organizer: Sendable {
             // Organizing again: the old NFO and artwork go to the Trash first, and the plan
             // is made as if they were not there, so they are written anew, never overwritten.
             let stale = refresh ? Planner.metadata(in: unit) : []
-            var planned = unit
+            var planned = base
             if !stale.isEmpty { planned.node = Self.without(Set(stale), unit.node) }
             var result = Planner.plan(planned, details: details, episodes: episodes, exists: exists)
             if result.conflict == nil, !stale.isEmpty {
@@ -131,8 +140,9 @@ public struct Organizer: Sendable {
                 // A season the title does not have on TMDB says the match may be the wrong one,
                 // and numbers counted across the run are a guess from TMDB's season lengths:
                 // both wait for the user, until the user picks the title themselves.
+                // Moving a file into a folder that is already there waits for the user too.
                 let looksOff = seasonsMissing || renumbered
-                status = match.confident && (choice != nil || !looksOff) ? .ready : .uncertain
+                status = match.confident && !joins && (choice != nil || !looksOff) ? .ready : .uncertain
             }
             return UnitPlan(
                 unit: unit, status: status, match: best, candidates: match.candidates,
@@ -267,35 +277,18 @@ public struct Organizer: Sendable {
         guard let match = group.first?.match, match.kind == .show else { return nil }
         do {
             let details = try await provider.details(id: match.id, kind: .show)
-            let name = Naming.folderName(title: details.title, year: details.year)
             let units = members.map(\.unit)
-            guard let first = units.first else { return nil }
+            guard !units.isEmpty else { return nil }
 
-            var notes: [String] = []
-            let primary: MediaUnit
-            let target = PathUtil.join(PathUtil.parent(first.node.path), name)
-            if let named = units.first(where: { PathUtil.sameIgnoringCase($0.node.name, name) }) {
-                primary = named
-            } else if !units.contains(where: { PathUtil.same($0.node.path, target) }), exists(target),
-                let node = scan(target)
-            {
-                primary = Classifier.showUnit(node, isRoot: false)
-                notes.append("并入已有的「\(name)」")
-            } else {
-                primary = units.reduce(first) { best, unit in unit.videos.count > best.videos.count ? unit : best }
-            }
-            let parts = units.filter { $0.id != primary.id }
-            guard !parts.isEmpty else { return nil }
-
-            let merged = MediaUnit(
-                id: UUID(), kind: .show, node: primary.node, looseFile: nil,
-                videos: AbsoluteNumbering.renumber(primary.videos + parts.flatMap(\.videos), seasons: details.seasons), query: primary.query, keepLayout: false,
-                isScanRoot: primary.isScanRoot, parts: parts.map(\.node))
+            let gathered = gather(units, details: details)
+            guard !gathered.unit.parts.isEmpty else { return nil }
+            let merged = gathered.unit
+            var notes = gathered.notes
             let found = await episodes(of: merged, showID: match.id)
             let result = Planner.plan(merged, details: details, episodes: found.episodes, exists: exists)
 
             if units.count > 1 {
-                notes.append("把 \(units.count) 个文件夹合成一个：" + units.map(\.node.name).joined(separator: "、"))
+                notes.append("把 \(units.count) 项合成一部剧：" + units.map { PathUtil.name($0.path) }.joined(separator: "、"))
             }
             let status: UnitPlan.Status
             if let conflict = result.conflict {
@@ -313,6 +306,57 @@ public struct Organizer: Sendable {
         } catch {
             return nil
         }
+    }
+
+    /// One show unit out of several of the same title: a folder already named for the
+    /// show, else an existing folder of it where the first one sits, else the folder with
+    /// the most episodes; the rest move into it. Loose episode files have no folder to
+    /// offer, so with nothing else there the show's folder is a new one.
+    private func gather(_ units: [MediaUnit], details: TitleDetails) -> (unit: MediaUnit, notes: [String]) {
+        let name = Naming.folderName(title: details.title, year: details.year)
+        let first = units[0]
+        let home = first.looseFile != nil ? first.node.path : PathUtil.parent(first.node.path)
+        let target = PathUtil.join(home, name)
+        let folders = units.filter { $0.looseFile == nil }
+        var notes: [String] = []
+        var primary: MediaUnit
+        if let named = folders.first(where: { PathUtil.sameIgnoringCase($0.node.name, name) }) {
+            primary = named
+        } else if !folders.contains(where: { PathUtil.same($0.node.path, target) }), exists(target), let node = scan(target) {
+            primary = Classifier.showUnit(node, isRoot: false)
+            notes.append("并入已有的「\(name)」")
+        } else if let biggest = folders.max(by: { $0.videos.count < $1.videos.count }) {
+            primary = biggest
+        } else {
+            primary = MediaUnit(
+                id: UUID(), kind: .show, node: DirNode(path: target), looseFile: nil, videos: [], query: first.query,
+                keepLayout: false, isScanRoot: false)
+            primary.isNew = true
+        }
+        // Loose files of one shared folder are one part: its files are looked up by folder.
+        var parts: [DirNode] = []
+        var shared: [String: Int] = [:]
+        for unit in units where unit.id != primary.id {
+            guard unit.looseFile != nil else {
+                parts.append(unit.node)
+                continue
+            }
+            if let index = shared[unit.node.path] {
+                let known = Set(parts[index].files.map(\.name))
+                parts[index].files += unit.node.files.filter { !known.contains($0.name) }
+            } else {
+                shared[unit.node.path] = parts.count
+                parts.append(unit.node)
+            }
+        }
+        let others = units.filter { $0.id != primary.id }
+        var merged = MediaUnit(
+            id: UUID(), kind: .show, node: primary.node, looseFile: nil,
+            videos: AbsoluteNumbering.renumber(primary.videos + others.flatMap(\.videos), seasons: details.seasons),
+            query: primary.query, keepLayout: false, isScanRoot: primary.isScanRoot, parts: parts)
+        merged.isNew = primary.isNew
+        merged.sharedDirs = Set(shared.keys)
+        return (merged, notes)
     }
 
     /// Two units that would land on the same path cannot both run; every one after the

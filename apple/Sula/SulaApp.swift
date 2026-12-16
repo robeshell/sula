@@ -63,7 +63,7 @@ private struct SulaCommands: Commands {
             Button("显示「\(Executor.shelfName)」") {
                 if let shelf = model.shelf { NSWorkspace.shared.open(shelf) }
             }
-            .disabled(!organizing || model.shelf == nil)
+            .disabled(model.shelf == nil)
             .help("没有废纸篓的盘上，清理和撤销掉的文件放在这里")
 
             Divider()

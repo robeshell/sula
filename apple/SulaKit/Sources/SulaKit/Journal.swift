@@ -70,9 +70,11 @@ public struct JournalStore: Sendable {
 
     /// The most recent run that changed something.
     /// - Parameter pending: only runs that were not undone: the next one undo takes back.
-    public func latest(pending: Bool = false) -> Journal? {
+    /// - Parameter batch: only batch renames, or only the other runs; nil for either.
+    public func latest(pending: Bool = false, batch: Bool? = nil) -> Journal? {
         all().map(\.journal)
             .filter { !$0.entries.isEmpty && !(pending && $0.undone) }
+            .filter { batch == nil || ($0.batch == true) == batch }
             .max { $0.date < $1.date }
     }
 

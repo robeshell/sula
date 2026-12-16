@@ -38,7 +38,8 @@ public enum Classifier {
             return
         }
         for video in videos {
-            out.append(movieUnit(node, video: video, loose: true, isRoot: false))
+            // A lone file that names its season and episode is an episode, wherever it sits.
+            out.append((said == .movie ? nil : looseEpisodeUnit(node, video: video)) ?? movieUnit(node, video: video, loose: true, isRoot: false))
         }
         guard depth < 5 else { return }
         for dir in videoSubdirs {
@@ -51,8 +52,17 @@ public enum Classifier {
     /// Nil when the files cannot be that kind.
     public static func reclassified(_ unit: MediaUnit, as kind: MediaKind) -> MediaUnit? {
         if unit.kind == kind { return unit }
-        // A loose file shares its folder with other titles; a show needs a folder of its own.
-        guard unit.looseFile == nil else { return nil }
+        // A loose file stays loose: a film of its own, or an episode if its name has a number.
+        if let file = unit.looseFile {
+            let other = kind == .movie
+                ? movieUnit(unit.node, video: file, loose: true, isRoot: false)
+                : looseEpisodeUnit(unit.node, video: file, numbered: false)
+            return other.map {
+                MediaUnit(
+                    id: unit.id, kind: $0.kind, node: $0.node, looseFile: file, videos: $0.videos, query: $0.query,
+                    keepLayout: false, isScanRoot: false)
+            }
+        }
         let other: MediaUnit
         switch kind {
         case .show:
@@ -84,6 +94,25 @@ public enum Classifier {
             id: UUID(), kind: .movie, node: node, looseFile: loose ? video : nil,
             videos: [VideoFile(dir: node.path, name: video.name)], query: query,
             keepLayout: false, isScanRoot: isRoot)
+    }
+
+    /// One episode file in a shared folder, with the files named after it.
+    /// - Parameter numbered: only when the name carries both season and episode (`S02E04`);
+    ///   otherwise a bare episode number is enough, for when the user says it is a show.
+    static func looseEpisodeUnit(_ node: DirNode, video: FileEntry, numbered: Bool = true) -> MediaUnit? {
+        var parsed = FileNameParser.parseTitle(video.name)
+        if parsed.episode == nil, !numbered { parsed = FileNameParser.parseEpisode(video.name) }
+        guard let episode = parsed.episode, !numbered || parsed.season != nil, !parsed.title.isEmpty else { return nil }
+        let stem = PathUtil.splitExtension(video.name).stem
+        let own = DirNode(path: node.path, files: node.files.filter { $0.name == video.name || $0.name.hasPrefix(stem + ".") })
+        return MediaUnit(
+            id: UUID(), kind: .show, node: own, looseFile: video,
+            videos: [
+                VideoFile(
+                    dir: node.path, name: video.name, season: parsed.season ?? 1, episode: episode,
+                    seasonInName: parsed.season != nil)
+            ],
+            query: ParsedName(title: parsed.title, year: parsed.year), keepLayout: false, isScanRoot: false)
     }
 
     static func showUnit(_ node: DirNode, isRoot: Bool) -> MediaUnit {

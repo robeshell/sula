@@ -163,6 +163,8 @@ public enum Planner {
             return result
         }
 
+        // Loose episodes with no folder of their show yet: it is made first.
+        if unit.isNew { result.operations.append(.createDirectory(dir)) }
         var artwork: [Operation] = []
         if keep {
             for gap in missingEpisodeArt(unit) {
@@ -379,7 +381,7 @@ public enum Planner {
             if case .move(let from, _) = operation { return key(from) }
             return nil
         })
-        for part in unit.parts {
+        for part in unit.parts where !unit.sharedDirs.contains(part.path) {
             var left: [FileEntry] = []
             func walk(_ node: DirNode) {
                 emptied.insert(node.path)
@@ -395,6 +397,8 @@ public enum Planner {
             }
         }
 
+        // A shared folder the loose files came from is the user's, empty or not.
+        emptied.subtract(unit.sharedDirs)
         for path in emptied.sorted(by: { $0.count > $1.count }) where !seasonDirs.values.contains(path) {
             result.operations.append(.removeEmptyDirectory(path))
         }

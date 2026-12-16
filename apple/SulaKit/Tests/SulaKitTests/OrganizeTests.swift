@@ -287,6 +287,76 @@ private struct FakeAdvisor: Advisor {
     func advise(_ request: AdviceRequest) async throws -> Advice { advice }
 }
 
+@Suite struct LooseEpisodeTests {
+    let provider = FakeProvider(titles: [
+        "Some Show": TitleDetails(tmdbID: 3, kind: .show, title: "某剧", originalTitle: "Some Show", year: 2020)
+    ])
+    let shared = node("/dl", files: ["Some.Show.S02E04.mkv", "Some.Show.S02E04.zh.srt", "Some.Show.S02E05.mkv", "A.Film.2019.mkv"])
+
+    @Test func aLoneFileThatNamesItsEpisodeIsAnEpisode() {
+        let units = Classifier.units(in: shared, rootIsContainer: true)
+        #expect(units.map(\.kind) == [.movie, .show, .show])
+        let episode = units[1]
+        #expect(episode.looseFile?.name == "Some.Show.S02E04.mkv")
+        #expect(episode.videos.map(\.episode) == [4])
+        #expect(episode.node.files.map(\.name) == ["Some.Show.S02E04.mkv", "Some.Show.S02E04.zh.srt"])
+        // The user's word still wins.
+        #expect(Classifier.units(in: shared, rootIsContainer: true, forced: ["/dl": .movie]).allSatisfy { $0.kind == .movie })
+    }
+
+    @Test func itGoesIntoANewFolderOfItsShow() async {
+        let episode = Classifier.units(in: shared, rootIsContainer: true)[1]
+        let plan = await Organizer(provider: provider, exists: { _ in false }).resolve(episode)
+        #expect(plan.status == .ready)
+        #expect(plan.targetPath == "/dl/某剧 (2020)")
+        #expect(Array(plan.operations.prefix(4)) == [
+            .createDirectory("/dl/某剧 (2020)"),
+            .createDirectory("/dl/某剧 (2020)/Season 02"),
+            .move(from: "/dl/Some.Show.S02E04.mkv", to: "/dl/某剧 (2020)/Season 02/某剧 - S02E04.mkv"),
+            .move(from: "/dl/Some.Show.S02E04.zh.srt", to: "/dl/某剧 (2020)/Season 02/某剧 - S02E04.zh.srt"),
+        ])
+        // The shared folder is never removed, and nothing else in it is touched.
+        #expect(!plan.operations.contains(.removeEmptyDirectory("/dl")))
+        #expect(!plan.operations.contains { if case .move(let from, _) = $0 { from.contains("Film") || from.contains("E05") } else { false } })
+    }
+
+    @Test func itJoinsTheFolderThatIsAlreadyThereAndWaitsForAYes() async {
+        let existing = node("/dl/某剧 (2020)", files: ["tvshow.nfo", "poster.jpg"], dirs: [
+            node("/dl/某剧 (2020)/Season 01", files: ["某剧 - S01E01.mkv"])
+        ])
+        let organizer = Organizer(
+            provider: provider, exists: { $0 == "/dl/某剧 (2020)" }, scan: { $0 == "/dl/某剧 (2020)" ? existing : nil })
+        let episode = Classifier.units(in: shared, rootIsContainer: true)[1]
+        let plan = await organizer.resolve(episode)
+        #expect(plan.status == .uncertain)
+        #expect(plan.notes.contains("并入已有的「某剧 (2020)」"))
+        #expect(plan.operations.contains(.move(from: "/dl/Some.Show.S02E04.mkv", to: "/dl/某剧 (2020)/Season 02/某剧 - S02E04.mkv")))
+        #expect(!plan.operations.contains(.createDirectory("/dl/某剧 (2020)")))
+    }
+
+    @Test func looseEpisodesAndAFolderOfTheSameShowBecomeOne() async {
+        let tree = node("/dl", files: ["Some.Show.S02E04.mkv", "Some.Show.S02E05.mkv"], dirs: [
+            node("/dl/Some.Show.S02E01-03", files: ["Some.Show.S02E01.mkv", "Some.Show.S02E02.mkv"])
+        ])
+        let organizer = Organizer(provider: provider, exists: { _ in false })
+        var plans: [UnitPlan] = []
+        for unit in Classifier.units(in: tree, rootIsContainer: true) { plans.append(await organizer.resolve(unit)) }
+        #expect(plans.count == 3)
+        let groups = organizer.mergeGroups(plans)
+        #expect(groups.map(\.count) == [3])
+        let merged = await organizer.merge(groups[0])
+        #expect(merged?.status == .uncertain)
+        let moves = merged?.operations.compactMap { operation -> String? in
+            if case .move(_, let to) = operation { return to } else { return nil }
+        }
+        // The folder is the home; the loose files move in, then it takes the show's name.
+        #expect(moves?.contains("/dl/Some.Show.S02E01-03/Season 02/某剧 - S02E04.mkv") == true)
+        #expect(moves?.contains("/dl/Some.Show.S02E01-03/Season 02/某剧 - S02E05.mkv") == true)
+        #expect(moves?.last == "/dl/某剧 (2020)")
+        #expect(merged?.operations.contains(.removeEmptyDirectory("/dl")) == false)
+    }
+}
+
 @Suite struct OwnRecordTests {
     @Test func anOrganizedFolderIsLookedUpByItsOwnID() async {
         // A search by the folder's name would land on the 2020 title; its NFO says 77.

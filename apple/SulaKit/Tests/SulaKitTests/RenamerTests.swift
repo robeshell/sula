@@ -190,6 +190,9 @@ import Testing
         let step = Executor.Step(id: UUID(), operations: [.move(from: box.url("in/a.txt").path, to: box.url("in/b.txt").path)])
         _ = await Executor(store: store).run(steps: [step], root: box.url("in").path, batch: true)
         #expect(store.latest()?.batch == true)
+        // Each mode undoes only its own runs.
+        #expect(store.latest(pending: true, batch: true) != nil)
+        #expect(store.latest(pending: true, batch: false) == nil)
 
         let other = JournalStore(directory: box.url("journal2"))
         let back = Executor.Step(id: UUID(), operations: [.move(from: box.url("in/b.txt").path, to: box.url("in/a.txt").path)])

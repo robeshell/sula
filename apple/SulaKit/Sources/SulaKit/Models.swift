@@ -212,6 +212,8 @@ public struct UnitPlan: Identifiable, Sendable {
     public var advice: Advice?
     /// The plans this one was merged from, one per folder, kept so they can be split apart again.
     public var mergedFrom: [UnitPlan] = []
+    /// The match is the search's best guess, not a sure find: worth asking the agent about.
+    public var guessed = false
 
     public var id: UUID { unit.id }
 
@@ -230,8 +232,9 @@ public struct UnitPlan: Identifiable, Sendable {
 
     /// The rules could not settle this one, so the agent may be asked.
     public var wantsAdvice: Bool {
-        // A merged plan is uncertain only because merging moves files between folders.
-        (status == .uncertain || status == .unmatched) && advice == nil && mergedFrom.isEmpty
+        // A merged plan is uncertain because merging moves files between folders; the
+        // agent is asked only when the title itself was a guess.
+        (status == .uncertain || status == .unmatched) && advice == nil && (mergedFrom.isEmpty || guessed)
     }
 
     public var isExecutable: Bool {

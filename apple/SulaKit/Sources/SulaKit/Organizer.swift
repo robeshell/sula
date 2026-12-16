@@ -147,9 +147,11 @@ public struct Organizer: Sendable {
                 let looksOff = seasonsMissing || renumbered
                 status = match.confident && !joins && (choice != nil || !looksOff) ? .ready : .uncertain
             }
-            return UnitPlan(
+            var plan = UnitPlan(
                 unit: unit, status: status, match: best, candidates: match.candidates,
                 operations: result.operations, notes: (notes + result.notes).sorted(), targetPath: result.targetPath)
+            plan.guessed = choice == nil && !match.confident
+            return plan
         } catch {
             if settled, !refresh { return UnitPlan(unit: unit, status: .done, notes: ["没有取到季海报和分集剧照"]) }
             return UnitPlan(unit: unit, status: .failed(error.localizedDescription), candidates: candidates)
@@ -194,7 +196,16 @@ public struct Organizer: Sendable {
                 plan.advice = advice
                 return plan
             }
-            var suggested = await resolve(plan.unit, choice: pick, candidates: Array(candidates.prefix(12)), confirmed: false)
+            var suggested: UnitPlan
+            if plan.mergedFrom.isEmpty {
+                suggested = await resolve(plan.unit, choice: pick, candidates: Array(candidates.prefix(12)), confirmed: false)
+            } else {
+                // Another title for several things at once: they are gathered anew, since
+                // the show's own folder may be a different one.
+                guard var again = await rematch(plan, choice: pick) else { return plan }
+                again.candidates = Array(candidates.prefix(12))
+                suggested = again
+            }
             if case .failed = suggested.status { return plan }
             suggested.advice = advice
             return suggested
@@ -275,7 +286,20 @@ public struct Organizer: Sendable {
     /// already named for the show, else an existing folder of it beside the first member,
     /// else the member with the most episodes. Never more than "uncertain": moving files
     /// between folders is the user's to confirm.
-    public func merge(_ group: [UnitPlan]) async -> UnitPlan? {
+    /// A merged plan under another title: its members gathered again for that show.
+    /// Keeps the plan's identity, so it replaces the card it came from.
+    public func rematch(_ plan: UnitPlan, choice: Candidate) async -> UnitPlan? {
+        guard choice.kind == .show, !plan.mergedFrom.isEmpty else { return nil }
+        let members = plan.mergedFrom.map { member -> UnitPlan in
+            var member = member
+            member.match = choice
+            member.guessed = false
+            return member
+        }
+        return await merge(members, id: plan.id)
+    }
+
+    public func merge(_ group: [UnitPlan], id: UUID = UUID()) async -> UnitPlan? {
         let members = group.flatMap { $0.mergedFrom.isEmpty ? [$0] : $0.mergedFrom }
         guard let match = group.first?.match, match.kind == .show else { return nil }
         do {
@@ -283,7 +307,7 @@ public struct Organizer: Sendable {
             let units = members.map(\.unit)
             guard !units.isEmpty else { return nil }
 
-            let gathered = gather(units, details: details)
+            let gathered = gather(units, details: details, id: id)
             if let blocked = gathered.blocked {
                 var plan = UnitPlan(
                     unit: gathered.unit, status: .conflict(blocked), match: match, candidates: group.first?.candidates ?? [])
@@ -311,6 +335,8 @@ public struct Organizer: Sendable {
                 notes: notes + (found.missing.map(Self.missingSeasonNote) + result.notes).sorted(),
                 targetPath: result.targetPath)
             plan.mergedFrom = members
+            // One sure member settles the title for the rest.
+            plan.guessed = members.allSatisfy(\.guessed)
             return plan
         } catch {
             return nil
@@ -321,7 +347,9 @@ public struct Organizer: Sendable {
     /// show, else an existing folder of it where the first one sits, else the folder with
     /// the most episodes; the rest move into it. Loose episode files have no folder to
     /// offer, so with nothing else there the show's folder is a new one.
-    private func gather(_ units: [MediaUnit], details: TitleDetails) -> (unit: MediaUnit, notes: [String], blocked: String?) {
+    private func gather(
+        _ units: [MediaUnit], details: TitleDetails, id: UUID = UUID()
+    ) -> (unit: MediaUnit, notes: [String], blocked: String?) {
         let name = Naming.folderName(title: details.title, year: details.year)
         let first = units[0]
         let home = first.looseFile != nil ? first.node.path : PathUtil.parent(first.node.path)
@@ -370,7 +398,7 @@ public struct Organizer: Sendable {
         }
         let others = units.filter { $0.id != primary.id }
         var merged = MediaUnit(
-            id: UUID(), kind: .show, node: primary.node, looseFile: nil,
+            id: id, kind: .show, node: primary.node, looseFile: nil,
             videos: AbsoluteNumbering.renumber(primary.videos + others.flatMap(\.videos), seasons: details.seasons),
             query: primary.query, keepLayout: false, isScanRoot: primary.isScanRoot, parts: parts)
         merged.isNew = primary.isNew

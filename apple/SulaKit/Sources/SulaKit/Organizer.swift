@@ -108,6 +108,9 @@ public struct Organizer: Sendable {
             var joins = false
             if unit.kind == .show, unit.looseFile != nil {
                 let gathered = gather([unit], details: details)
+                if let blocked = gathered.blocked {
+                    return UnitPlan(unit: unit, status: .conflict(blocked), match: best, candidates: match.candidates)
+                }
                 base = gathered.unit
                 notes += gathered.notes
                 joins = !gathered.unit.isNew
@@ -281,6 +284,12 @@ public struct Organizer: Sendable {
             guard !units.isEmpty else { return nil }
 
             let gathered = gather(units, details: details)
+            if let blocked = gathered.blocked {
+                var plan = UnitPlan(
+                    unit: gathered.unit, status: .conflict(blocked), match: match, candidates: group.first?.candidates ?? [])
+                plan.mergedFrom = members
+                return members.count > 1 ? plan : nil
+            }
             guard !gathered.unit.parts.isEmpty else { return nil }
             let merged = gathered.unit
             var notes = gathered.notes
@@ -312,19 +321,29 @@ public struct Organizer: Sendable {
     /// show, else an existing folder of it where the first one sits, else the folder with
     /// the most episodes; the rest move into it. Loose episode files have no folder to
     /// offer, so with nothing else there the show's folder is a new one.
-    private func gather(_ units: [MediaUnit], details: TitleDetails) -> (unit: MediaUnit, notes: [String]) {
+    private func gather(_ units: [MediaUnit], details: TitleDetails) -> (unit: MediaUnit, notes: [String], blocked: String?) {
         let name = Naming.folderName(title: details.title, year: details.year)
         let first = units[0]
         let home = first.looseFile != nil ? first.node.path : PathUtil.parent(first.node.path)
         let target = PathUtil.join(home, name)
         let folders = units.filter { $0.looseFile == nil }
         var notes: [String] = []
+        var blocked: String?
+        var kept: Set<String> = []
         var primary: MediaUnit
         if let named = folders.first(where: { PathUtil.sameIgnoringCase($0.node.name, name) }) {
             primary = named
-        } else if !folders.contains(where: { PathUtil.same($0.node.path, target) }), exists(target), let node = scan(target) {
-            primary = Classifier.showUnit(node, isRoot: false)
-            notes.append("并入已有的「\(name)」")
+        } else if !folders.contains(where: { PathUtil.same($0.node.path, target) }), exists(target) {
+            if let node = scan(target) {
+                primary = Classifier.showUnit(node, isRoot: false)
+                notes.append("并入已有的「\(name)」")
+                // What is already in order there stays as it is named.
+                kept = Set(primary.videos.filter { Naming.rxOrganizedEpisode.isMatch(PathUtil.splitExtension($0.name).stem) }.map(\.path))
+            } else {
+                // The folder is there but cannot be listed: joining it blind could collide.
+                primary = folders.max(by: { $0.videos.count < $1.videos.count }) ?? first
+                blocked = "已有的「\(name)」读不出来，没法把这几集补进去。把它一起拖进来，或在系统设置的「隐私与安全性」里允许 Sula 访问这个位置"
+            }
         } else if let biggest = folders.max(by: { $0.videos.count < $1.videos.count }) {
             primary = biggest
         } else {
@@ -356,7 +375,8 @@ public struct Organizer: Sendable {
             query: primary.query, keepLayout: false, isScanRoot: primary.isScanRoot, parts: parts)
         merged.isNew = primary.isNew
         merged.sharedDirs = Set(shared.keys)
-        return (merged, notes)
+        merged.keptVideos = kept
+        return (merged, notes, blocked)
     }
 
     /// Two units that would land on the same path cannot both run; every one after the

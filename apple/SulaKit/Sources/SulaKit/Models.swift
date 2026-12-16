@@ -68,6 +68,9 @@ public struct MediaUnit: Identifiable, Sendable {
     public var parts: [DirNode] = []
     /// The show's folder does not exist yet: loose episodes are gathered into a new one.
     public var isNew = false
+    /// Episodes of a folder that was already in order when others joined it, by path:
+    /// they keep the names they have.
+    public var keptVideos: Set<String> = []
     /// Shared folders some of `parts` are loose files in. Never removed, however empty.
     public var sharedDirs: Set<String> = []
 

@@ -334,6 +334,24 @@ private struct FakeAdvisor: Advisor {
         #expect(!plan.operations.contains(.createDirectory("/dl/某剧 (2020)")))
     }
 
+    @Test func aFolderThatCannotBeReadIsSaidSoAndItsEpisodesKeepTheirNames() async {
+        let episode = Classifier.units(in: shared, rootIsContainer: true)[1]
+        // There, but it cannot be listed.
+        let blind = Organizer(provider: provider, exists: { $0 == "/dl/某剧 (2020)" }, scan: { _ in nil })
+        let blocked = await blind.resolve(episode)
+        #expect({ if case .conflict(let why) = blocked.status { why.hasPrefix("已有的「某剧 (2020)」读不出来") } else { false } }())
+        #expect(blocked.operations.isEmpty)
+
+        // Readable: what is in order there is not renamed, whatever TMDB calls it today.
+        let existing = node("/dl/某剧 (2020)", files: ["tvshow.nfo", "poster.jpg"], dirs: [
+            node("/dl/某剧 (2020)/Season 01", files: ["某剧 - S01E01 - 旧标题.mkv"])
+        ])
+        let organizer = Organizer(
+            provider: provider, exists: { $0 == "/dl/某剧 (2020)" }, scan: { $0 == "/dl/某剧 (2020)" ? existing : nil })
+        let plan = await organizer.resolve(episode)
+        #expect(!plan.operations.contains { if case .move(let from, _) = $0 { from.contains("旧标题") } else { false } })
+    }
+
     @Test func looseEpisodesAndAFolderOfTheSameShowBecomeOne() async {
         let tree = node("/dl", files: ["Some.Show.S02E04.mkv", "Some.Show.S02E05.mkv"], dirs: [
             node("/dl/Some.Show.S02E01-03", files: ["Some.Show.S02E01.mkv", "Some.Show.S02E02.mkv"])

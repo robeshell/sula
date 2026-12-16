@@ -275,6 +275,10 @@ public enum Planner {
                 continue
             }
             let episodeKey = EpisodeKey(season: season, episode: episode)
+            if unit.keptVideos.contains(video.path) {
+                used.insert(episodeKey)
+                continue
+            }
             guard used.insert(episodeKey).inserted else {
                 result.notes.append("「\(video.name)」与另一个文件是同一集，保持原样")
                 continue

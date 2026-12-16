@@ -7,6 +7,50 @@ struct SettingsView: View {
     @State private var status: Status = .idle
     @State private var word = ""
     @State private var wordIsJunk = true
+    @State private var aiOn = false
+    @State private var aiPreset = AIPreset.custom
+    @State private var aiEndpoint = ""
+    @State private var aiModel = ""
+    @State private var aiKey = ""
+    @State private var aiStatus: Status = .idle
+
+    /// Services that speak the OpenAI chat API, to fill the address in for the user.
+    private enum AIPreset: CaseIterable {
+        case deepseek
+        case qwen
+        case openai
+        case ollama
+        case custom
+
+        var title: String {
+            switch self {
+            case .deepseek: "DeepSeek"
+            case .qwen: "通义千问"
+            case .openai: "OpenAI"
+            case .ollama: "Ollama（本机）"
+            case .custom: "自己填"
+            }
+        }
+
+        var endpoint: String {
+            switch self {
+            case .deepseek: "https://api.deepseek.com"
+            case .qwen: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+            case .openai: "https://api.openai.com/v1"
+            case .ollama: "http://localhost:11434/v1"
+            case .custom: ""
+            }
+        }
+
+        /// A model to start from where the service has a lasting name for one; else the user's to fill in.
+        var model: String {
+            switch self {
+            case .deepseek: "deepseek-chat"
+            case .qwen: "qwen-plus"
+            default: ""
+            }
+        }
+    }
 
     private enum Status: Equatable {
         case idle
@@ -33,19 +77,30 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Picker("拿不准时问", selection: $model.agent) {
-                    Text("不问").tag(CommandAdvisor.Agent?.none)
-                    ForEach(CommandAdvisor.Agent.allCases, id: \.self) { agent in
-                        Text(agent.displayName).tag(CommandAdvisor.Agent?.some(agent))
+                Toggle("拿不准时问 AI", isOn: $aiOn)
+                if aiOn {
+                    Picker("服务", selection: $aiPreset) {
+                        ForEach(AIPreset.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
+                    .onChange(of: aiPreset) { _, preset in
+                        guard preset != .custom else { return }
+                        aiEndpoint = preset.endpoint
+                        aiModel = preset.model
+                    }
+                    TextField("接口地址", text: $aiEndpoint, prompt: Text("https://…/v1"))
+                    TextField("模型", text: $aiModel, prompt: Text("模型名"))
+                    SecureField("密钥", text: $aiKey, prompt: Text(aiPreset == .ollama ? "本机服务可以不填" : "API 密钥"))
                 }
+                HStack {
+                    aiStatusView
+                    Spacer()
+                    Button("保存", action: saveAI).disabled(aiStatus == .testing)
+                }
+            } header: {
+                Text("AI 建议")
             } footer: {
-                if model.agentIsInstalled {
-                    Text("AI 只看文件名、只给建议，改名仍然要你确认。").foregroundStyle(.secondary)
-                } else {
-                    Label("这台 Mac 上没有找到它，不会去问", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
+                Text("用的是 OpenAI 兼容接口，账号和密钥是你自己的，密钥保存在系统钥匙串里。只把文件夹名、文件名和 TMDB 的候选片名发给这个服务；它只给建议，改名仍然要你确认。")
+                    .foregroundStyle(.secondary)
             }
             Section {
                 ForEach(model.rules.junkWords, id: \.self) { rule($0, "算残留") }
@@ -70,7 +125,14 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { key = model.savedKey }
+        .onAppear {
+            key = model.savedKey
+            aiOn = model.aiEnabled
+            aiEndpoint = model.aiEndpoint
+            aiModel = model.aiModel
+            aiKey = model.aiEnabled ? model.loadAIKey() : ""
+            aiPreset = AIPreset.allCases.first { $0 != .custom && $0.endpoint == aiEndpoint } ?? .custom
+        }
     }
 
     private func rule(_ word: String, _ effect: String) -> some View {
@@ -93,7 +155,32 @@ struct SettingsView: View {
         word = ""
     }
 
-    @ViewBuilder private var statusView: some View {
+    @ViewBuilder private var statusView: some View { view(for: status) }
+    @ViewBuilder private var aiStatusView: some View { view(for: aiStatus) }
+
+    /// Off: saved as it is. On: the service is asked one short question first, so a wrong
+    /// address, key or model shows here and not on every card.
+    private func saveAI() {
+        let service = AIService(endpoint: aiEndpoint, model: aiModel, key: aiKey)
+        guard aiOn else {
+            aiStatus = model.saveAI(enabled: false, service: service) ? .saved : .failed("无法写入钥匙串")
+            return
+        }
+        guard service.url != nil else {
+            aiStatus = .failed("接口地址要以 http:// 或 https:// 开头，模型名不能空")
+            return
+        }
+        aiStatus = .testing
+        Task {
+            if let problem = await model.test(ai: service) {
+                aiStatus = .failed(problem)
+            } else {
+                aiStatus = model.saveAI(enabled: true, service: service) ? .saved : .failed("无法写入钥匙串")
+            }
+        }
+    }
+
+    @ViewBuilder private func view(for status: Status) -> some View {
         switch status {
         case .idle:
             EmptyView()

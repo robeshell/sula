@@ -83,18 +83,49 @@ final class AppModel {
     /// is shown: often they are not looked up on TMDB, and when they are, this fills
     /// in what the lookup lacks.
     private(set) var localInfo: [UUID: LocalInfo] = [:]
-    /// Which local agent gives suggestions; nil turns them off.
-    var agent: CommandAdvisor.Agent? {
-        didSet {
-            UserDefaults.standard.set(agent?.rawValue ?? "off", forKey: "agent")
-            adviceMemory = AdviceMemory()
-            askedCount = 0
-            guard phase == .review else { return }
-            for index in plans.indices where plans[index].advice?.isError == true { plans[index].advice = nil }
-            Task {
-                await askAgent()
-                await mergeShows()
-            }
+    /// Whether the AI is asked at all, and the service it is asked at. The key is in the keychain.
+    private(set) var aiEnabled = UserDefaults.standard.bool(forKey: "aiEnabled")
+    private(set) var aiEndpoint = UserDefaults.standard.string(forKey: "aiEndpoint") ?? ""
+    private(set) var aiModel = UserDefaults.standard.string(forKey: "aiModel") ?? ""
+    private(set) var aiKey = ""
+    private static let aiAccount = "ai"
+
+    /// The service to ask, when suggestions are on and it is filled in.
+    var ai: AIService? {
+        let service = AIService(endpoint: aiEndpoint, model: aiModel, key: aiKey)
+        return aiEnabled && service.url != nil ? service : nil
+    }
+
+    /// Saves the AI settings and asks again about what is open. False when the key could not be stored.
+    func saveAI(enabled: Bool, service: AIService) -> Bool {
+        aiEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "aiEnabled")
+        // Turned off: what was filled in stays as it is, for turning it on again.
+        guard enabled else { return true }
+        guard Keychain.write(service.key, account: Self.aiAccount) else { return false }
+        aiEndpoint = service.endpoint
+        aiModel = service.model
+        aiKey = service.key
+        UserDefaults.standard.set(service.endpoint, forKey: "aiEndpoint")
+        UserDefaults.standard.set(service.model, forKey: "aiModel")
+        adviceMemory = AdviceMemory()
+        askedCount = 0
+        guard phase == .review else { return true }
+        for index in plans.indices where plans[index].advice?.isError == true { plans[index].advice = nil }
+        Task {
+            await askAgent()
+            await mergeShows()
+        }
+        return true
+    }
+
+    /// Checks a service with one short question, without saving it.
+    func test(ai service: AIService) async -> String? {
+        do {
+            try await ChatAdvisor(service).check()
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
@@ -127,12 +158,9 @@ final class AppModel {
         let key = Self.isDemo ? nil : Keychain.read(Self.keyAccount)
         tmdbKey = key
         hasKey = key != nil
-        // agy unless the user picked another agent or turned suggestions off.
-        agent = switch UserDefaults.standard.string(forKey: "agent") {
-        case "off": nil
-        case let name?: CommandAdvisor.Agent(rawValue: name) ?? .agy
-        case nil: .agy
-        }
+        // Suggestions used to come from a command-line agent; that setting is gone.
+        UserDefaults.standard.removeObject(forKey: "agent")
+        if aiEnabled, !Self.isDemo { aiKey = Keychain.read(Self.aiAccount) ?? "" }
         #if DEBUG
         if DemoProvider.isEnabled { hasKey = true }
         #endif
@@ -161,12 +189,13 @@ final class AppModel {
     }
 
     private var advisor: Advisor? {
-        agent.flatMap { CommandAdvisor(agent: $0) }.map { RememberingAdvisor($0, memory: adviceMemory) }
+        ai.map { RememberingAdvisor(ChatAdvisor($0), memory: adviceMemory) }
     }
 
-    /// False when the chosen agent is not installed on this Mac.
-    var agentIsInstalled: Bool {
-        agent.map { CommandAdvisor.locate($0) != nil } ?? true
+    /// The key as stored, read when Settings opens: off, it was never read at launch.
+    func loadAIKey() -> String {
+        if aiKey.isEmpty { aiKey = Keychain.read(Self.aiAccount) ?? "" }
+        return aiKey
     }
 
     var selectedPlan: UnitPlan? {
@@ -650,7 +679,7 @@ final class AppModel {
 
     /// Cards the agent could be asked about and has not been: over the automatic limit.
     var unasked: [UnitPlan] {
-        guard agent != nil, agentIsInstalled, phase == .review, pendingCount == 0, advising.isEmpty else { return [] }
+        guard ai != nil, phase == .review, pendingCount == 0, advising.isEmpty else { return [] }
         return plans.filter(\.wantsAdvice)
     }
 

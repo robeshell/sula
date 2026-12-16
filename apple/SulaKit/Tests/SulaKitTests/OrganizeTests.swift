@@ -552,41 +552,60 @@ private struct FakeAdvisor: Advisor {
         #expect(lost.operations.isEmpty)
 
         struct Broken: Advisor {
-            func advise(_ request: AdviceRequest) async throws -> Advice { throw AdvisorError.notInstalled("agy") }
+            func advise(_ request: AdviceRequest) async throws -> Advice { throw AdvisorError.failed("连不上") }
         }
         let failed = await Organizer(provider: provider, advisor: Broken()) { _ in false }.advise(plan)
         #expect(failed.status == .unmatched)
         #expect(failed.advice?.isError == true)
     }
 
-    @Test func readsBothCommandLineFormats() throws {
-        let agy = #"{"status":"SUCCESS","response":"x","structured_output":{"tmdb_id":null,"title":"Dark","year":2017,"reason":"缩写"}}"#
-        #expect(try CommandAdvisor.parse(Data(agy.utf8)) == Advice(title: "Dark", year: 2017, reason: "缩写"))
-        let text = #"{"is_error":false,"result":"好的：{\"tmdb_id\":9,\"title\":\"Dark\",\"year\":null,\"reason\":\"\"}"}"#
-        #expect(try CommandAdvisor.parse(Data(text.utf8)) == Advice(tmdbID: 9, title: "Dark"))
-        #expect(throws: AdvisorError.self) { try CommandAdvisor.parse(Data(#"{"status":"ERROR"}"#.utf8)) }
-        #expect(throws: AdvisorError.unreadable) { try CommandAdvisor.parse(Data("not json".utf8)) }
+    @Test func readsTheAnswerOutOfAChatReply() throws {
+        func reply(_ content: String) -> Data {
+            try! JSONSerialization.data(withJSONObject: ["choices": [["message": ["role": "assistant", "content": content]]]])
+        }
+        let plain = #"{"tmdb_id":null,"title":"Dark","year":2017,"reason":"缩写"}"#
+        #expect(try ChatAdvisor.parse(reply(plain)) == Advice(title: "Dark", year: 2017, reason: "缩写"))
+        let fenced = "好的：\n```json\n{\"tmdb_id\":9,\"title\":\"Dark\",\"year\":null,\"reason\":\"\"}\n```"
+        #expect(try ChatAdvisor.parse(reply(fenced)) == Advice(tmdbID: 9, title: "Dark"))
+        #expect(throws: AdvisorError.failed("bad key")) { try ChatAdvisor.parse(Data(#"{"error":{"message":"bad key"}}"#.utf8)) }
+        #expect(throws: AdvisorError.unreadable) { try ChatAdvisor.parse(reply("我不知道")) }
+        #expect(throws: AdvisorError.unreadable) { try ChatAdvisor.parse(Data("not json".utf8)) }
     }
 
-    @Test func theCommandOnlyGetsNamesAndReadOnlyFlags() async throws {
+    @Test func theServiceOnlyGetsNames() async throws {
         let plan = await unmatched()
         let seen = Seen()
-        let advisor = CommandAdvisor(agent: .agy, executable: URL(fileURLWithPath: "/bin/agy")) { _, arguments in
-            await seen.set(arguments)
-            return Data(#"{"status":"SUCCESS","structured_output":{"tmdb_id":null,"title":"","year":null,"reason":"看不出来"}}"#.utf8)
+        let service = AIService(endpoint: "https://ai.example/v1/", model: "some-model", key: "secret")
+        let advisor = ChatAdvisor(service) { request in
+            await seen.set(request)
+            let body = #"{"choices":[{"message":{"content":"{\"tmdb_id\":null,\"title\":\"\",\"year\":null,\"reason\":\"看不出来\"}"}}]}"#
+            return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         #expect(try await advisor.advise(AdviceRequest(plan)).reason == "看不出来")
-        let arguments = await seen.arguments
-        #expect(arguments.contains("--sandbox"))
-        #expect(arguments[arguments.firstIndex(of: "--mode")! + 1] == "plan")
-        #expect(arguments[1].contains("dk.s01e01.mkv"))
-        #expect(!arguments[1].contains("/lib"))
+        let request = try #require(await seen.request)
+        #expect(request.url?.absoluteString == "https://ai.example/v1/chat/completions")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer secret")
+        let sent = try #require(JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(sent["model"] as? String == "some-model")
+        let prompt = try #require((sent["messages"] as? [[String: Any]])?.first?["content"] as? String)
+        #expect(prompt.contains("dk.s01e01.mkv"))
+        #expect(!prompt.contains("/lib"))
+    }
+
+    @Test func aRefusalSaysWhatIsWrongAndABadAddressIsNotCalled() async throws {
+        let refusing = ChatAdvisor(AIService(endpoint: "https://ai.example", model: "m", key: "k")) { request in
+            (Data(#"{"error":{"message":"Invalid API key"}}"#.utf8), HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!)
+        }
+        await #expect(throws: AdvisorError.failed("AI 服务不认这个密钥：Invalid API key")) { try await refusing.check() }
+        #expect(AIService(endpoint: "ai.example", model: "m").url == nil)
+        #expect(AIService(endpoint: "https://ai.example", model: "").url == nil)
+        #expect(AIService(endpoint: "http://localhost:11434/v1", model: "m").url?.absoluteString == "http://localhost:11434/v1/chat/completions")
     }
 }
 
 private actor Seen {
-    var arguments: [String] = []
-    func set(_ value: [String]) { arguments = value }
+    var request: URLRequest?
+    func set(_ value: URLRequest) { request = value }
 }
 
 @Suite struct ExecutorTests {

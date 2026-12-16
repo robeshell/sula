@@ -32,6 +32,14 @@ public enum Classifier {
                 out.append(showUnit(node, isRoot: isRoot))
                 return
             }
+            // A download that wraps one show's seasons, each in a folder of its own
+            // (`Show.S01-S04/Show.S01`, `…/Show.S02`): the wrapper is the show.
+            if videos.isEmpty, let title = seasonPackTitle(node, subdirs: videoSubdirs) {
+                var unit = showUnit(node, isRoot: isRoot)
+                unit.query = title
+                out.append(unit)
+                return
+            }
         }
         if mayBeUnit, videos.count == 1, videoSubdirs.isEmpty {
             out.append(movieUnit(node, video: videos[0], loose: false, isRoot: isRoot))
@@ -75,6 +83,32 @@ public enum Classifier {
         return MediaUnit(
             id: unit.id, kind: other.kind, node: other.node, looseFile: nil, videos: other.videos,
             query: other.query, keepLayout: other.keepLayout, isScanRoot: other.isScanRoot)
+    }
+
+    /// The title the folder's subfolders share, when each is a run of episodes of the same
+    /// show and the folder itself is named for it. A folder named for something else
+    /// (`TV`, `Downloads`) only holds them and is left alone.
+    private static func seasonPackTitle(_ node: DirNode, subdirs: [DirNode]) -> ParsedName? {
+        guard subdirs.count >= 2, subdirs.count == node.dirs.filter(containsVideo).count else { return nil }
+        var title: ParsedName?
+        for sub in subdirs {
+            guard sub.dirs.allSatisfy({ !containsVideo($0) }), looksLikeEpisodes(mainVideos(in: sub.files), folder: sub.name) else { return nil }
+            let query = showUnit(sub, isRoot: false).query
+            guard !query.title.isEmpty else { return nil }
+            if let known = title {
+                guard fold(known.title) == fold(query.title) else { return nil }
+                if known.year == nil { title?.year = query.year }
+            } else {
+                title = query
+            }
+        }
+        guard let title, fold(node.name).contains(fold(title.title)) else { return nil }
+        return title
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.precomposedStringWithCompatibilityMapping.lowercased()
+            .filter { $0.isLetter || $0.isNumber }
     }
 
     // MARK: - Units
@@ -138,7 +172,8 @@ public enum Classifier {
             }
             // Inside a show, `SP` and `OVA` folders hold specials, not extras.
             for sub in dir.dirs where !isExtrasFolder(sub.name) || isSpecialsFolder(sub.name) {
-                collect(sub, season: seasonNumber(ofFolder: sub.name) ?? dirSeason)
+                // `Show.S02.1080p` names its season too, though not as a plain `Season 2`.
+                collect(sub, season: seasonNumber(ofFolder: sub.name) ?? FileNameParser.parseTitle(sub.name).season ?? dirSeason)
             }
         }
         collect(node, season: nil)

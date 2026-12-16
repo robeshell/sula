@@ -357,6 +357,40 @@ private struct FakeAdvisor: Advisor {
     }
 }
 
+@Suite struct SeasonPackTests {
+    static let outer = "/tv/【最新电影下载，尽在2kandy.com】屌丝男士1-4季全.Diors.Man.S01-S04.HDTV.1080P.国语中字"
+    static func season(_ n: Int, _ files: [String]) -> DirNode {
+        node("\(outer)/【最新电影下载，尽在2kandy.com】屌丝男士\(n)季全.Diors.Man.S0\(n).HDTV.1080P.国语中字", files: files)
+    }
+    let pack = node(outer, files: ["AC43.torrent"], dirs: [
+        season(1, ["【最新电影下载，尽在2kandy.com】屌丝男士第1季.第1集.Diors.Man.S01.E01.1080P..mp4", "【最新电影下载，尽在2kandy.com】屌丝男士第1季.第2集.Diors.Man.S01.E02.1080P..mp4"]),
+        season(2, ["【最新电影下载，尽在2kandy.com】屌丝男士第2季.第1集.Diors.Man.S02.E01.1080P..mp4", "【最新电影下载，尽在2kandy.com】屌丝男士第2季.第2集.Diors.Man.S02.E02.1080P..mp4"]),
+    ])
+
+    @Test func aFolderThatWrapsOneShowsSeasonsIsTheShow() async {
+        let units = Classifier.units(in: pack)
+        #expect(units.count == 1)
+        #expect(units[0].node.path == Self.outer)
+        #expect(units[0].videos.map(\.season) == [1, 1, 2, 2])
+
+        let title = units[0].query.title
+        let provider = FakeProvider(titles: [title: TitleDetails(tmdbID: 9, kind: .show, title: "屌丝男士", originalTitle: "", year: 2012)])
+        let plan = await Organizer(provider: provider, exists: { _ in false }).resolve(units[0])
+        // The wrapper itself takes the show's name: nothing is left one level down.
+        #expect(plan.operations.contains(.move(from: Self.outer, to: "/tv/屌丝男士 (2012)")))
+        #expect(plan.operations.contains(.createDirectory("\(Self.outer)/Season 01")))
+        #expect(plan.operations.filter { if case .removeEmptyDirectory = $0 { true } else { false } }.count == 2)
+    }
+
+    @Test func aFolderNamedForSomethingElseOnlyHoldsThem() {
+        let shelf = node("/tv/新下载", dirs: [
+            node("/tv/新下载/Some.Show.S01", files: ["Some.Show.S01E01.mkv", "Some.Show.S01E02.mkv"]),
+            node("/tv/新下载/Some.Show.S02", files: ["Some.Show.S02E01.mkv", "Some.Show.S02E02.mkv"]),
+        ])
+        #expect(Classifier.units(in: shelf).count == 2)
+    }
+}
+
 @Suite struct OwnRecordTests {
     @Test func anOrganizedFolderIsLookedUpByItsOwnID() async {
         // A search by the folder's name would land on the 2020 title; its NFO says 77.

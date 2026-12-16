@@ -101,6 +101,11 @@ public enum FileNameParser {
         if !trailingEpisode, let m = rxEpisodeCount.first(in: parsed.title), m.range.lowerBound > parsed.title.startIndex {
             parsed.title = cleanTitle(String(parsed.title[..<m.range.lowerBound]))
         }
+        // Likewise `1季全`, `1-4季全`, `全4季`: which seasons the folder holds, not the title.
+        if !trailingEpisode, let m = rxSeasonCount.first(in: parsed.title), m.range.lowerBound > parsed.title.startIndex {
+            if parsed.season == nil, m.int(1) == nil { parsed.season = m.int(2) }
+            parsed.title = cleanTitle(String(parsed.title[..<m.range.lowerBound]))
+        }
         return parsed
     }
 
@@ -386,6 +391,7 @@ public enum FileNameParser {
     private static let rxNx = Rx(#"\b(\d{1,2})x(\d{1,3})\b"#, .caseInsensitive)
     private static let rxSeasonOnly = Rx(#"\bS(\d{1,2})\b"#, .caseInsensitive)
     private static let rxSeasonWord = Rx(#"\bSeason\s?(\d{1,2})\b"#, .caseInsensitive)
+    private static let rxSeasonCount = Rx(#"(?:全|共)?\s*(?<![\d第])(?:(\d{1,2})\s*[-~～]\s*)?(\d{1,2})\s*季\s*(?:全集|全)?"#)
     private static let rxCnSeason = Rx(#"第\s*(\d{1,2}|[一二三四五六七八九十]+)\s*季"#)
     private static let rxEp = Rx(#"\bEP?(\d{1,3})\b"#, .caseInsensitive)
     private static let rxYear = Rx(#"(?:19|20)\d{2}"#)

@@ -12,8 +12,16 @@ public struct AdviceRequest: Sendable, Hashable {
     public init(_ plan: UnitPlan) {
         let unit = plan.unit
         kind = unit.kind
-        folderName = unit.looseFile == nil ? unit.node.name : ""
-        fileNames = Array(unit.videos.map(\.name).sorted().prefix(12))
+        if plan.mergedFrom.isEmpty {
+            folderName = unit.looseFile == nil ? unit.node.name : ""
+            fileNames = Array(unit.videos.map(\.name).sorted().prefix(12))
+        } else {
+            // Merged: the names as they came, not the folder they were gathered into,
+            // which may be named after the very guess being asked about.
+            let members = plan.mergedFrom.map(\.unit)
+            folderName = members.first { $0.looseFile == nil }?.node.name ?? ""
+            fileNames = Array(members.flatMap { $0.videos.map(\.name) }.sorted().prefix(12))
+        }
         parsedTitle = unit.query.title
         parsedYear = unit.query.year
         candidates = plan.candidates

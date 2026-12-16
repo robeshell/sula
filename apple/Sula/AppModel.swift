@@ -604,6 +604,9 @@ final class AppModel {
                 addNext()
             }
         }
+        // Things of one show become one card first, so the agent is asked about it once
+        // and its answer moves them all together.
+        await mergeShows()
         await askAgent()
         await mergeShows()
     }
@@ -756,6 +759,15 @@ final class AppModel {
         let refresh = Planner.isSettled(plan.unit) && (plan.match?.id != candidate.id || refreshing.contains(id))
         if refresh { refreshing.insert(id) }
         Task {
+            // Another title for a merged card: its parts are gathered again for that show,
+            // and merging them is confirmed anew.
+            if !plan.mergedFrom.isEmpty, candidate.id != plan.match?.id || candidate.kind != plan.match?.kind,
+                var again = await organizer.rematch(plan, choice: candidate)
+            {
+                again.candidates = plan.candidates
+                apply(again)
+                return
+            }
             var chosen = await organizer.resolve(plan.unit, choice: candidate, candidates: plan.candidates, refresh: refresh)
             chosen.mergedFrom = plan.mergedFrom
             apply(chosen)

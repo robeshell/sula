@@ -352,6 +352,45 @@ private struct FakeAdvisor: Advisor {
         #expect(!plan.operations.contains { if case .move(let from, _) = $0 { from.contains("旧标题") } else { false } })
     }
 
+    @Test func aMergedGuessIsAskedAboutOnceAndMovesTogether() async {
+        // The search finds two shows by this name and guesses the first; the files are the second.
+        struct Twins: MetadataProvider {
+            func search(_ query: String, year: Int?, kind: MediaKind) async throws -> [Candidate] {
+                guard kind == .show else { return [] }
+                return [Candidate(id: 1, kind: .show, title: "别的剧", year: 2024), Candidate(id: 2, kind: .show, title: "某剧", year: 2016)]
+            }
+            func details(id: Int, kind: MediaKind) async throws -> TitleDetails {
+                TitleDetails(tmdbID: id, kind: .show, title: id == 1 ? "别的剧" : "某剧", originalTitle: "", year: id == 1 ? 2024 : 2016)
+            }
+            func episodes(showID: Int, season: Int) async throws -> [EpisodeInfo] { [] }
+        }
+        let existing = node("/dl/某剧 (2016)", files: ["tvshow.nfo", "poster.jpg"], dirs: [
+            node("/dl/某剧 (2016)/Season 01", files: ["某剧 - S01E01 - 开端.mkv"])
+        ])
+        let tree = node("/dl", files: ["Some.Show.S02E04.mkv", "Some.Show.S02E05.mkv"], dirs: [
+            node("/dl/Some.Show.S02E01-03", files: ["Some.Show.S02E01.mkv", "Some.Show.S02E02.mkv"])
+        ])
+        let advisor = FakeAdvisor(advice: Advice(tmdbID: 2, reason: "是 2016 年那部的第二季"))
+        let organizer = Organizer(
+            provider: Twins(), advisor: advisor, exists: { $0 == "/dl/某剧 (2016)" }, scan: { $0 == "/dl/某剧 (2016)" ? existing : nil })
+        var plans: [UnitPlan] = []
+        for unit in Classifier.units(in: tree, rootIsContainer: true) { plans.append(await organizer.resolve(unit)) }
+        #expect(plans.allSatisfy { $0.match?.id == 1 && $0.guessed })
+
+        let merged = await organizer.merge(organizer.mergeGroups(plans)[0])!
+        #expect(merged.wantsAdvice)
+        #expect(AdviceRequest(merged).fileNames.count == 4)
+
+        let advised = await organizer.advise(merged)
+        #expect(advised.id == merged.id)
+        #expect(advised.match?.id == 2)
+        #expect(advised.status == .uncertain)
+        #expect(advised.unit.node.path == "/dl/某剧 (2016)")
+        #expect(advised.mergedFrom.count == 3)
+        #expect(advised.operations.contains(.move(from: "/dl/Some.Show.S02E04.mkv", to: "/dl/某剧 (2016)/Season 02/某剧 - S02E04.mkv")))
+        #expect(!advised.wantsAdvice)
+    }
+
     @Test func looseEpisodesAndAFolderOfTheSameShowBecomeOne() async {
         let tree = node("/dl", files: ["Some.Show.S02E04.mkv", "Some.Show.S02E05.mkv"], dirs: [
             node("/dl/Some.Show.S02E01-03", files: ["Some.Show.S02E01.mkv", "Some.Show.S02E02.mkv"])
